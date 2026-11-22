@@ -75,11 +75,60 @@ def computeOPRA(l1, l2):
     else:
         return "nonAdjacent"
 
+def _opra_angle_feature(id1, id2, l1, l2, touching=None):
+    """Drawing data for one OPRA relation (only for pairs that touch end to
+    end, the only pairs OPRA classifies).
+
+    computeAngle measures the angle counter-clockwise from v2 to v1, where
+    v1 = l1.start - l1.end and v2 = l2.end - l2.start (start-to-end chords,
+    so it depends on drawing direction, not on the shared point). The arc
+    is drawn at the meeting point from `start_deg` (direction of v2)
+    sweeping `angle` degrees counter-clockwise, i.e. exactly the angle that
+    was classified."""
+    if touching is None:
+        touching = pattern('FF1F00102').matches(l1.relate(l2))
+    if not touching:
+        return None
+    _, dangle = computeAngle(l1, l2)
+    c1, c2 = l1.coords[:], l2.coords[:]
+    v2 = np.array(c2[-1]) - np.array(c2[0])
+    meet = l1.intersection(l2)
+    if meet.geom_type != 'Point':
+        meet = meet.representative_point()
+    return {
+        "obj 1": id1,
+        "obj 2": id2,
+        "relation": opraRelations(dangle),
+        "angle": round(float(dangle), 1),
+        "start_deg": round(float(np.rad2deg(np.arctan2(v2[1], v2[0]))), 3),
+        "point": [float(meet.x), float(meet.y)],
+        "chord1": [list(map(float, c1[0])), list(map(float, c1[-1]))],
+        "chord2": [list(map(float, c2[0])), list(map(float, c2[-1]))],
+    }
+
+
 def qualify_OPRA(data):
     #every qualifier function must specify these two parameters
     qualify_OPRA.relation_set = 'opra'
     qualify_OPRA.arity = 2
-    return 'opra', 2, {}, [{'obj 1':data[i]['attributes']['id'], 'obj 2':sec['attributes']['id'], 'relation':computeOPRA(data[i]['geometry'], sec['geometry'])}
-        for i in range(len(data[:-1])) for sec in data[i+1:] if (data[i]['geometry'].geom_type=='LineString'and sec['geometry'].geom_type=='LineString')]
+    pairs = [(data[i], sec) for i in range(len(data[:-1])) for sec in data[i+1:]
+             if (data[i]['geometry'].geom_type == 'LineString'
+                 and sec['geometry'].geom_type == 'LineString')]
+    # Same result as computeOPRA per pair, but relate() runs once per pair and
+    # the angle only for pairs that touch (the only ones it is used for).
+    touch = pattern('FF1F00102')
+    relations, angles = [], []
+    for a, b in pairs:
+        l1, l2 = a['geometry'], b['geometry']
+        id1, id2 = a['attributes']['id'], b['attributes']['id']
+        touching = touch.matches(l1.relate(l2))
+        if touching:
+            relation = opraRelations(computeAngle(l1, l2)[1])
+            # Angles and positions for the frontend's OPRA layer.
+            angles.append(_opra_angle_feature(id1, id2, l1, l2, touching=True))
+        else:
+            relation = "nonAdjacent"
+        relations.append({'obj 1': id1, 'obj 2': id2, 'relation': relation})
+    return 'opra', 2, {'angles': angles}, relations
 
 

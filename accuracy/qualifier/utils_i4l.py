@@ -101,8 +101,12 @@ def _closest_segment_index(polyline: LineString, p: Point):
     Returns the index i of the segment (coords[i] -> coords[i+1]) of polyline
     that is closest to point p.
     """
-    coords = list(polyline.coords)
-    px, py = p.x, p.y
+    return _closest_segment_index_xy(list(polyline.coords), p.x, p.y)
+
+
+def _closest_segment_index_xy(coords, px, py):
+    """_closest_segment_index on a coordinate list and plain x, y (no
+    shapely objects per call; same arithmetic, same result)."""
 
     best_i = 0
     best_d2 = float("inf")
@@ -140,10 +144,8 @@ def left_or_right(polyline: LineString, other: LineString):
     right = 0
 
     for ox, oy in other.coords:
-        p = Point(ox, oy)
-
         # nearest segment of polyline
-        i = _closest_segment_index(polyline, p)
+        i = _closest_segment_index_xy(coords, ox, oy)
         x1, y1 = coords[i]
         x2, y2 = coords[i + 1]
 

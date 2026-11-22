@@ -460,6 +460,122 @@ def validateRoute(line_gdf, route_ids, id_col="id", inplace=False):
 
     return gdf
 
+def orient_streets_to_base(sketch_line_features, base_fc, alignment, tol=1.0):
+    """Reverse aligned sketch streets drawn in the opposite direction to
+    their base street, so that direction-dependent measures (OPRA uses each
+    street's start-to-end chord) compare geometry rather than the order in
+    which the sketcher drew the line.
+
+    Direction is matched through topology, not angles, so rotated or
+    upside-down sketches work. For each sketch street aligned to one or more
+    base streets (a group, e.g. one sketch line for a base street split at
+    every junction):
+      * the base group is joined into one chain; its direction is the one
+        most of its pieces (by length) are drawn in;
+      * every other street meeting the chain / the sketch line is located by
+        its relative position along it (0 = start, 1 = end); sketch
+        neighbours are translated to base streets through the alignment;
+      * for the neighbours found on both sides, keeping the sketch line as
+        drawn should put each at about the same position as in the base;
+        if the positions match better reversed, the line is reversed.
+    This uses crossings and T-junctions along the street, not only its end
+    points, so a street with two dead ends is still oriented by the streets
+    that cross it.
+
+    Skipped (left as drawn): route pieces (validateRoute orients them from
+    the route order), one base street split over several sketch lines,
+    MultiLineStrings, and base groups that do not join into one chain.
+
+    Modifies the features in place. Returns (flipped, undecided) lists of
+    sketch sids; undecided = shares neighbours with its base street, but
+    their positions do not tell which way round it goes.
+    """
+    from shapely.geometry import shape
+    from shapely.ops import nearest_points
+
+    base_lines = {}
+    for f in (base_fc or {}).get("features", []):
+        if f.get("geometry", {}).get("type") == "LineString":
+            base_lines[str(f["properties"].get("id"))] = shape(f["geometry"])
+
+    groups = []
+    for k, v in (alignment or {}).items():
+        if k == "checkAlignnum":
+            continue
+        b = {str(x) for x in v.get("BaseAlign", {}).get("0", [])}
+        s = {str(x) for x in sum(v.get("SketchAlign", {}).values(), [])}
+        groups.append((b, s))
+    sid_to_base = defaultdict(set)
+    for b, s in groups:
+        for sid in s:
+            sid_to_base[sid] |= b
+
+    sketch_lines = {}
+    for f in sketch_line_features:
+        if f.get("geometry", {}).get("type") == "LineString":
+            sketch_lines[str(f["properties"].get("sid"))] = shape(f["geometry"])
+
+    def base_chain(bids):
+        """The base group as one LineString in the base's drawing direction."""
+        pieces = [base_lines[b] for b in bids if b in base_lines]
+        if not pieces:
+            return None
+        chain = pieces[0] if len(pieces) == 1 else linemerge(pieces)
+        if chain.geom_type != "LineString":
+            return None
+        # linemerge may reverse pieces; follow the majority (by length)
+        agree = 0.0
+        for p in pieces:
+            forward = chain.project(Point(p.coords[0])) <= chain.project(Point(p.coords[-1]))
+            agree += p.length if forward else -p.length
+        return chain if agree >= 0 else reverse(chain)
+
+    def positions(line, lines, exclude):
+        """{street key: relative position (0..1) along `line` where it meets}"""
+        out = {}
+        for k, g in lines.items():
+            if k in exclude or g.distance(line) > tol:
+                continue
+            pt = nearest_points(line, g)[0]
+            out[k] = line.project(pt, normalized=True)
+        return out
+
+    flipped, undecided = [], []
+    for f in sketch_line_features:
+        props = f["properties"]
+        sid = str(props.get("sid"))
+        if props.get("isRoute") == "Yes" or f["geometry"]["type"] != "LineString":
+            continue
+        bids = sid_to_base.get(sid, set())
+        if not bids:
+            continue
+        # skip when part of this base street is drawn by another sketch line
+        if any((b & bids) and len(s) > 1 for b, s in groups):
+            continue
+        chain, sl = base_chain(bids), sketch_lines.get(sid)
+        if chain is None or sl is None:
+            continue
+
+        base_pos = positions(chain, base_lines, bids)
+        sketch_pos = {}
+        for nsid, t in positions(sl, sketch_lines, {sid}).items():
+            for nb in sid_to_base.get(nsid, set()) - bids:
+                sketch_pos[nb] = t
+        common = set(base_pos) & set(sketch_pos)
+        if not common:
+            continue
+
+        keep = sum(abs(base_pos[k] - sketch_pos[k]) for k in common)
+        flip = sum(abs(base_pos[k] - (1.0 - sketch_pos[k])) for k in common)
+        margin = 0.1 * len(common)
+        if flip + margin < keep:
+            f["geometry"]["coordinates"] = f["geometry"]["coordinates"][::-1]
+            flipped.append(sid)
+        elif abs(flip - keep) <= margin:
+            undecided.append(sid)
+    return flipped, undecided
+
+
 def to_builtin_types(obj):
     """
     Recursively convert numpy / pandas types to native Python types
@@ -551,7 +667,12 @@ def apply_approved_snaps(line_gdf, snap_groups, id_col="id", inplace=False):
 
 from shapely.ops import linemerge
 
-def apply_approved_merges(line_gdf, merge_groups, id_col="id", inplace=False):
+def apply_approved_merges(line_gdf, merge_groups, id_col="id", inplace=False,
+                          mapping_out=None):
+    """Merge each approved group into one line. If mapping_out is a dict,
+    it is filled with {merged id: id of the line that was kept} for every
+    member of every group actually merged -- the ids the route and the
+    alignment must be rewritten to."""
 
     gdf = line_gdf if inplace else line_gdf.copy()
 
@@ -598,6 +719,8 @@ def apply_approved_merges(line_gdf, merge_groups, id_col="id", inplace=False):
         for idx in idxs:
             if idx != rep_idx:
                 rows_to_drop.append(idx)
+            if mapping_out is not None:
+                mapping_out[gdf.at[idx, id_col]] = rep_id
 
     if rows_to_drop:
         gdf = gdf.drop(index=rows_to_drop).reset_index(drop=True)
@@ -677,19 +800,15 @@ def validate(request):
                 snapped_lines = apply_approved_snaps(line_gdf, approved_snap_json, id_col="id", inplace=False)
                 approved_merge_json = approved_merge_json or []
                 merge_groups = [m["merged_from"] for m in approved_merge_json]
-                merged_lines = apply_approved_merges(snapped_lines, merge_groups, id_col="id", inplace=False)
+                applied_mapping = {}
+                merged_lines = apply_approved_merges(snapped_lines, merge_groups, id_col="id",
+                                                     inplace=False, mapping_out=applied_mapping)
 
                 # Remap route ids through the APPROVED merges. apply_approved_merges
                 # keeps group[0] as representative and drops the rest, so any route
                 # entry pointing at a merged-away id must be rewritten to the rep.
                 # Without this, validateRoute does gdf.at[None, "geometry"] and
                 # crashes with KeyError: None.
-                applied_mapping = {}
-                for group in merge_groups:
-                    if group and len(group) >= 2:
-                        rep = group[0]
-                        for mid in group:
-                            applied_mapping[mid] = rep
                 if applied_mapping and route_ids:
                     remapped = [applied_mapping.get(rid, rid) for rid in route_ids]
                     seen = set()
@@ -774,21 +893,17 @@ def validate(request):
             approved_snap_json = json.loads(approved_snap_pairs) if approved_snap_pairs else []
             approved_merge_json = json.loads(approved_merge_pairs) if approved_merge_pairs else []
 
+            applied_mapping = {}   # stays empty when the sketch has no streets
             if line_gdf is not None:
                 snapped_lines = apply_approved_snaps(line_gdf, approved_snap_json, id_col="id", inplace=False)
                 approved_merge_json = approved_merge_json or []
                 merge_groups = [m["merged_from"] for m in approved_merge_json]
-                merged_lines = apply_approved_merges(snapped_lines, merge_groups, id_col="id", inplace=False)
+                merged_lines = apply_approved_merges(snapped_lines, merge_groups, id_col="id",
+                                                     inplace=False, mapping_out=applied_mapping)
 
                 # Same route-remap guard as the metric branch: route ids that got
                 # merged away must be rewritten to the surviving representative,
                 # otherwise validateRoute hits KeyError: None.
-                applied_mapping = {}
-                for group in merge_groups:
-                    if group and len(group) >= 2:
-                        rep = group[0]
-                        for mid in group:
-                            applied_mapping[mid] = rep
                 if applied_mapping and route_ids:
                     remapped = [applied_mapping.get(rid, rid) for rid in route_ids]
                     seen = set()
@@ -808,7 +923,10 @@ def validate(request):
 
             # id_mapping is {} when no streets existed; convert_mapping_to_sketch_ids
             # and remap_alignment_ids become no-ops in that case.
-            sketch_id_mapping = convert_mapping_to_sketch_ids(id_mapping)
+            # Only the merges that were approved and applied, mapped to the
+            # line actually kept. (id_mapping holds every PROPOSED merge,
+            # with a representative that apply_approved_merges may not keep.)
+            sketch_id_mapping = convert_mapping_to_sketch_ids(applied_mapping)
 
             print("================================")
             print("ORIGINAL ALIGNMENT")
@@ -831,10 +949,20 @@ def validate(request):
             print("AFTER COMBINE")
             print(json.dumps(corrected_alignment, indent=2))
 
+            # Draw aligned streets in the same direction as their base street
+            # (the route is already oriented by validateRoute). Needs the base
+            # map; older callers that don't send it skip this step.
+            basedata_raw = request.POST.get('basedata')
+            flipped, undecided = [], []
+            if basedata_raw and edited_line_features:
+                flipped, undecided = orient_streets_to_base(
+                    edited_line_features, json.loads(basedata_raw), corrected_alignment)
+            print("ORIENTATION flipped:", flipped, "undecided:", undecided)
 
             response_data = {
                 "modifiedStreets": final_geojson,
-                "updated_alignment": corrected_alignment
+                "updated_alignment": corrected_alignment,
+                "orientation": {"flipped": flipped, "undecided": undecided}
             }
 
 

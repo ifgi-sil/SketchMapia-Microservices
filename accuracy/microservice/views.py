@@ -298,8 +298,10 @@ def analyzeQualitative(request):
     qualitative_results.update(de9im_fields)
     qualitative_results.update(stop_fields)
     qualitative_results.update(opra_fields)
-    qualitative_results["precision"] = round(precision, 2)
-    qualitative_results["recall"] = round(recall, 2)
+    # 4 decimals: with a few hundred pooled relations, one wrong relation
+    # moves the score by ~0.003, which 2-decimal rounding hides.
+    qualitative_results["precision"] = round(precision, 4)
+    qualitative_results["recall"] = round(recall, 4)
     qualitative_results["f_score"] = "nil"
     qualitative_results["skipped"] = skipped
     # breakpoint()

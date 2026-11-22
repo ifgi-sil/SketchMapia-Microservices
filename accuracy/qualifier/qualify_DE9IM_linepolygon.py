@@ -48,37 +48,31 @@ def vertex_distances(polygon, line):
 
 
 def topological_relation_line_polygon(line, polygon, tol=1e-3):
-
-    # Create buffered versions
-    poly_buf = polygon.buffer(tol)
-    line_buf = line.buffer(tol)
-
+    # Only what the decision below uses is computed, and only when it is
+    # reached (it runs for every street-building pair). Removed as unused:
+    # the line's buffer, nearest_points, vertex_distances and line.relate.
+    # Results are unchanged.
+    disjoint = line.relate_pattern(polygon, "FF*FF****")
+    interiors_meet = line.relate_pattern(polygon, "T*T******")
     distance = line.distance(polygon)
-    p1, p2 = nearest_points(line, polygon)
-    shortest_distance = p1.distance(p2)
 
-    dists = vertex_distances(polygon, line)
-
-
-    lr_relation = left_or_right(line,polygon.exterior)
-
-
-    matrix = line.relate(polygon)
-
-
-    # 1. Disjoint (no contact even with tolerance)
-    if (line.relate_pattern(polygon, "FF*FF****") and distance <= tol) or (line.relate_pattern(polygon, "T*T******") and lr_relation!= 'crosses') :
+    # 1. Touch: within tolerance, or reaching in without crossing to the
+    # other side (left_or_right is only needed in that second case)
+    if (disjoint and distance <= tol) or (
+            interiors_meet and left_or_right(line, polygon.exterior) != 'crosses'):
         return "touch"
 
-    # 4. In (line fully inside polygon with tolerance)
-    if line.within(poly_buf):
+    # 4. In (line fully inside polygon with tolerance). A line farther than
+    # tol from the polygon cannot lie inside its tol-buffer, so the buffer
+    # is only built when it can matter.
+    if distance <= tol and line.within(polygon.buffer(tol)):
         return "in"
 
         # 2. Cross (true interior crossing)
-    if line.relate_pattern(polygon, "T*T******"):
+    if interiors_meet:
         return "cross"
 
-    if line.relate_pattern(polygon, "FF*FF****"):
+    if disjoint:
         return "disjoint"
 
     return "unknown"

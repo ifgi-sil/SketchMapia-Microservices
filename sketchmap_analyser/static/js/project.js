@@ -17,6 +17,39 @@ var SMGeoJsonDataFiltered = {};
 var responseArray = {};
 var qualresponseArray = {};
 var genResultArray = {};
+// Failures collected during one Run Analysis: [{sketchmap, reason}].
+// Reset by runAnalysis; reported to the user in one alert at the end.
+var analysisFailures = [];
+
+// Turn whatever a failed step threw (a jqXHR from $.ajax, an Error, a
+// string) into a sentence a user can act on.
+function __describeError(err) {
+    if (err && typeof err === 'object' && 'readyState' in err && 'status' in err) {
+        if (err.status === 0) {
+            return 'service not reachable (is it running?)';
+        }
+        var detail = '';
+        try {
+            var j = err.responseJSON;
+            detail = (j && (j.error || j.detail || j.message)) || '';
+        } catch (_) {}
+        return 'service returned ' + err.status + ' ' + (err.statusText || '') +
+               (detail ? ' - ' + detail : '');
+    }
+    if (err instanceof Error) return err.message;
+    return String(err || 'unknown error');
+}
+
+// Prefix a failed service call with the service's name.
+function __serviceError(service, err) {
+    return new Error(service + ' ' + __describeError(err));
+}
+
+function __recordAnalysisFailure(sketchmap, stage, err) {
+    var reason = (stage ? stage + ': ' : '') + __describeError(err);
+    analysisFailures.push({ sketchmap: sketchmap, reason: reason });
+    return reason;
+}
 var orderedGenResult = [];
 var orderedCompResult = [];
 var rows = [];
@@ -139,244 +172,135 @@ download = true;
 
 
 
-// Compute GMDA results from already-generated generalized base maps (allGenBaseMap)
-async function computeGMDAFromAllGenBaseMap() {
-    if (!allGenBaseMap || Object.keys(allGenBaseMap).length === 0) {
-        alert('Please run Analyse first before using the GMDA Calculator.');
-        return;
-    }
-
-    $('#loading-spinner').show()
-    const baseUrl = getServiceUrl('gmda');
-
-    for (const sketchmap of Object.keys(allGenBaseMap)) {
-        try {
-            const genLayer = allGenBaseMap[sketchmap]
-            const sketchLayer = allProcessedSketchMaps[sketchmap];
-            if (!genLayer || !sketchLayer) continue;
-
-            const response = await $.ajax({
-                headers: { "X-CSRFToken": $.cookie("csrftoken")},
-                url: `${baseUrl}/gmda/calculateGMDA/`,
-                type: 'POST',
-                data: {
-                    basemapdata: JSON.stringify(genLayer.toGeoJSON()),
-                    sketchmapdata: JSON.stringify(sketchLayer.toGeoJSON())
-                }
-            });
-            
-            if (!genResultArray[sketchmap]) genResultArray[sketchmap] = {};
-            genResultArray[sketchmap].CanOrg = response.CanOrg;
-            genResultArray[sketchmap].CanAcc = response.CanAcc;
-            genResultArray[sketchmap].ScaBias = response.ScaBias;
-            genResultArray[sketchmap].DistAcc = response.DistAcc;
-            genResultArray[sketchmap].RotBias = response.RotBias;
-            genResultArray[sketchmap].AngAcc = response.AngAcc;
-            genResultArray[sketchmap].nTL = response.nTL;
-            genResultArray[sketchmap].nDL = response.nDL;
-        } catch (e) {
-            console.error('GMDA failed for', sketchmap, e);
-        }
-    }
-    $('#loading-spinner').hide();
-    showSummaryPanel();
-    populateGMDAResults();
+// ---------------------------------------------------------------------------
+// GMDA / BDR for ONE sketch map
+//
+// Each needs only that sketch map's generalized base map (allGenBaseMap) and
+// processed sketch map (allProcessedSketchMaps), both stored by
+// generalizedMapExtract. analyseMultiMap therefore runs them per sketch map,
+// alongside completeness and QA, so every row is complete before the next
+// sketch map starts. They never throw: a failure is recorded in
+// analysisFailures and the rest of the row still fills.
+// ---------------------------------------------------------------------------
+function __junctionMarker(feature, latlng) {
+    return L.circleMarker(latlng, {
+        radius: feature.properties.matched ? 7 : 5,
+        fillColor: feature.properties.matched ? '#00ff40' : '#059318',
+        color: '#ffffff',
+        weight: 1.5,
+        fillOpacity: 1.0
+    });
 }
 
+function __junctionTooltip(feature, layer) {
+    layer.bindTooltip(
+        '<b>Junction:</b> ' + feature.properties.junc_id +
+        '<br><b>Lines:</b> ' + feature.properties.line_ids.join(', ') +
+        '<br><b>Matched:</b> ' + (feature.properties.matched ? 'Yes' : 'No'),
+        { permanent: false, direction: 'auto' }
+    );
+}
 
-async function computeJunctionGMDAFromAllGenBaseMap() {
-    if (!allGenBaseMap || Object.keys(allGenBaseMap).length === 0) {
-        alert('Please run Analyse first before using the GMDA Calculator.');
-        return;
-    }
-
-    $('#loading-spinner').show();
-    const baseUrl = getServiceUrl('gmda');
-
-    // Clear basemap junction layer before repopulating
-    layerGroup_junctions.clearLayers();
-    junctionGeoJsonPerSketchmap = {};
-
-    for (const sketchmap of Object.keys(allGenBaseMap)) {
-        try {
-            const genLayer = allGenBaseMap[sketchmap];
-            const sketchLayer = allProcessedSketchMaps[sketchmap];
-            if (!genLayer || !sketchLayer) continue;
-
-            const response = await $.ajax({
-                headers: {"X-CSRFToken": $.cookie('csrftoken')},
-                url: `${baseUrl}/gmda/calculateJunctionGMDA/`,
-                type: 'POST',
-                data: {
-                    basemapdata: JSON.stringify(genLayer.toGeoJSON()),
-                    sketchmapdata: JSON.stringify(sketchLayer.toGeoJSON())
-                }
-            });
-
-            // Store scalar results
-            if (!genResultArray[sketchmap]) genResultArray[sketchmap] = {};
-            genResultArray[sketchmap].Junc_CanOrg = response.CanOrg;
-            genResultArray[sketchmap].Junc_CanAcc = response.CanAcc;
-            genResultArray[sketchmap].Junc_ScaBias = response.ScaBias;
-            genResultArray[sketchmap].Junc_DistAcc = response.DistAcc;
-            genResultArray[sketchmap].Junc_RotBias = response.RotBias;
-            genResultArray[sketchmap].Junc_AngAcc = response.AngAcc;
-            genResultArray[sketchmap].Junc_nTL = response.nTL;
-            genResultArray[sketchmap].Junc_nDL = response.nDL;
-
-
-            // Store sketchmap junction GeoJSON keyed by sketchmap name
-            // so sketchmapeditor.js can reload it when the user switches sketchmaps
-            if (response.sketchmapJunctions) {
-                junctionGeoJsonPerSketchmap[sketchmap] = response.sketchmapJunctions;
+// POST one sketch map's generalized base map + processed sketch map to a
+// GMDA/BDR endpoint. Returns the response, or null (failure recorded).
+async function __postGenPair(sketchmap, service, path, stage) {
+    const genLayer = allGenBaseMap[sketchmap];
+    const sketchLayer = allProcessedSketchMaps[sketchmap];
+    if (!genLayer || !sketchLayer) return null;
+    try {
+        return await Promise.resolve($.ajax({
+            headers: { "X-CSRFToken": $.cookie("csrftoken") },
+            url: `${getServiceUrl(service)}${path}`,
+            type: 'POST',
+            data: {
+                basemapdata: JSON.stringify(genLayer.toGeoJSON()),
+                sketchmapdata: JSON.stringify(sketchLayer.toGeoJSON())
             }
-
-            // Add basemap junctions to the shared basemap layer
-            if (response.basemapJunctions && response.basemapJunctions.features.length > 0) {
-                L.geoJSON(response.basemapJunctions, {
-                    pointToLayer: function(feature, latlng) {
-                        return L.circleMarker(latlng, {
-                            radius: feature.properties.matched ? 7 : 5,
-                            fillColor: feature.properties.matched ? '#00ff40' : '#059318',
-                            color: '#ffffff',
-                            weight: 1.5,
-                            fillOpacity: 1.0
-                        });
-                    },
-                    onEachFeature: function(feature, layer) {
-                        layer.bindTooltip(
-                            '<b>Junction:</b> ' + feature.properties.junc_id +
-                            '<br><b>Lines:</b> ' + feature.properties.line_ids.join(', ') +
-                            '<br><b>Matched:</b> ' + (feature.properties.matched ? 'Yes' : 'No'),
-                            { permanent: false, direction: 'auto' }
-                        );
-                    }
-                }).addTo(layerGroup_junctions);
-            }
-
-        } catch (e) {
-            console.error('Junction GMDA failed for', sketchmap, e);
-        }
+        }));
+    } catch (e) {
+        console.error(stage + ' failed for', sketchmap, e);
+        __recordAnalysisFailure(sketchmap, null, __serviceError(stage, e));
+        return null;
     }
+}
 
-    // Attach basemap junction layer to baseMap
-    layerGroup_junctions.addTo(baseMap);
+function __genResult(sketchmap) {
+    if (!genResultArray[sketchmap]) genResultArray[sketchmap] = {};
+    return genResultArray[sketchmap];
+}
 
-    // Attach sketchmap junction layer to sketchMap if it exists,
-    // and load junctions for the currently active sketchmap
+async function gmdaLandmarksForSketch(sketchmap) {
+    const r = await __postGenPair(sketchmap, 'gmda', '/gmda/calculateGMDA/', 'Buildings GMDA');
+    if (!r) return;
+    const g = __genResult(sketchmap);
+    g.CanOrg = r.CanOrg; g.CanAcc = r.CanAcc; g.ScaBias = r.ScaBias;
+    g.DistAcc = r.DistAcc; g.RotBias = r.RotBias; g.AngAcc = r.AngAcc;
+    g.nTL = r.nTL; g.nDL = r.nDL;
+}
+
+async function gmdaJunctionsForSketch(sketchmap) {
+    const r = await __postGenPair(sketchmap, 'gmda', '/gmda/calculateJunctionGMDA/', 'Junctions GMDA');
+    if (!r) return;
+    const g = __genResult(sketchmap);
+    g.Junc_CanOrg = r.CanOrg; g.Junc_CanAcc = r.CanAcc; g.Junc_ScaBias = r.ScaBias;
+    g.Junc_DistAcc = r.DistAcc; g.Junc_RotBias = r.RotBias; g.Junc_AngAcc = r.AngAcc;
+    g.Junc_nTL = r.nTL; g.Junc_nDL = r.nDL;
+
+    // Sketch map junctions, reloaded when the user switches sketch maps.
+    if (r.sketchmapJunctions) {
+        junctionGeoJsonPerSketchmap[sketchmap] = r.sketchmapJunctions;
+    }
+    // Base map junctions go into the shared base map layer.
+    if (r.basemapJunctions && r.basemapJunctions.features.length > 0) {
+        L.geoJSON(r.basemapJunctions, {
+            pointToLayer: __junctionMarker,
+            onEachFeature: __junctionTooltip
+        }).addTo(layerGroup_junctions);
+    }
+}
+
+async function bdrLandmarksForSketch(sketchmap) {
+    const r = await __postGenPair(sketchmap, 'bdr', '/bdr/calculateLandmarksBDR/', 'Buildings BDR');
+    if (!r) return;
+    const g = __genResult(sketchmap);
+    g.Land_r = r.r; g.Land_DI = r.DI; g.Land_phi = r.phi;
+    g.Land_theta = r.theta; g.Land_alpha1 = r.alpha1; g.Land_alpha2 = r.alpha2;
+}
+
+async function bdrJunctionsForSketch(sketchmap) {
+    const r = await __postGenPair(sketchmap, 'bdr', '/bdr/calculateJunctionsBDR/', 'Junctions BDR');
+    if (!r) return;
+    const g = __genResult(sketchmap);
+    g.Junc_r = r.r; g.Junc_DI = r.DI; g.Junc_phi = r.phi;
+    g.Junc_theta = r.theta; g.Junc_alpha1 = r.alpha1; g.Junc_alpha2 = r.alpha2;
+}
+
+// The ticked GMDA/BDR measures for one sketch map, in parallel.
+// extras: {buildingsGMDA, junctionsGMDA, landmarksBDR, junctionsBDR}
+function runExtrasForSketch(sketchmap, extras) {
+    extras = extras || {};
+    const jobs = [];
+    if (extras.buildingsGMDA) jobs.push(gmdaLandmarksForSketch(sketchmap));
+    if (extras.junctionsGMDA) jobs.push(gmdaJunctionsForSketch(sketchmap));
+    if (extras.landmarksBDR)  jobs.push(bdrLandmarksForSketch(sketchmap));
+    if (extras.junctionsBDR)  jobs.push(bdrJunctionsForSketch(sketchmap));
+    return Promise.all(jobs);
+}
+
+// Show the junction layers: base junctions of every analysed sketch map,
+// and the active sketch map's junctions on the sketch map.
+function refreshJunctionLayers() {
+    if (typeof baseMap !== 'undefined' && baseMap) layerGroup_junctions.addTo(baseMap);
     if (typeof sketchMap !== 'undefined' && sketchMap !== null) {
         layerGroup_junctions_sm.clearLayers();
         if (sketchMaptitle && junctionGeoJsonPerSketchmap[sketchMaptitle]) {
             L.geoJSON(junctionGeoJsonPerSketchmap[sketchMaptitle], {
-                pointToLayer: function(feature, latlng) {
-                    return L.circleMarker(latlng, {
-                        radius: feature.properties.matched ? 7 : 5,
-                        fillColor: feature.properties.matched ? '#00ff40' : '#059318',
-                        color: '#ffffff',
-                        weight: 1.5,
-                        fillOpacity: 1.0
-                    });
-                },
-                onEachFeature: function(feature, layer) {
-                    layer.bindTooltip(
-                        '<b>Junction:</b> ' + feature.properties.junc_id +
-                        '<br><b>Lines:</b> ' + feature.properties.line_ids.join(', ') +
-                        '<br><b>Matched:</b> ' + (feature.properties.matched ? 'Yes' : 'No'),
-                        { permanent: false, direction: 'auto' }
-                    );
-                }
+                pointToLayer: __junctionMarker,
+                onEachFeature: __junctionTooltip
             }).addTo(layerGroup_junctions_sm);
         }
         layerGroup_junctions_sm.addTo(sketchMap);
     }
-
-    $('#loading-spinner').hide();
-    showSummaryPanel();
-    populateGMDAResults();
-}
-
-
-async function bdrLandmarksFromAllGenBaseMap() {
-    if (!allGenBaseMap || Object.keys(allGenBaseMap).length === 0) {
-        alert('Please run Analyse first before using the BDR Calculator.');
-        return;
-    }
-    
-    $('#loading-spinner').show()
-    const baseUrl = getServiceUrl('bdr');
-
-    for (const sketchmap of Object.keys(allGenBaseMap)) {
-        try {
-            const genLayer = allGenBaseMap[sketchmap];
-            const sketchLayer = allProcessedSketchMaps[sketchmap];
-            if (!genLayer || !sketchLayer) continue;
-            
-            const response = await $.ajax({
-                headers: { "X-CSRFToken": $.cookie("csrftoken")},
-                url: `${baseUrl}/bdr/calculateLandmarksBDR/`,
-                type: 'POST',
-                data: {
-                    basemapdata: JSON.stringify(genLayer.toGeoJSON()),
-                    sketchmapdata: JSON.stringify(sketchLayer.toGeoJSON())
-                }
-            });
-            
-            if (!genResultArray[sketchmap]) genResultArray[sketchmap] = {};
-            genResultArray[sketchmap].Land_r = response.r;
-            genResultArray[sketchmap].Land_DI = response.DI;
-            genResultArray[sketchmap].Land_phi = response.phi;
-            genResultArray[sketchmap].Land_theta = response.theta;
-            genResultArray[sketchmap].Land_alpha1 = response.alpha1;
-            genResultArray[sketchmap].Land_alpha2 = response.alpha2;
-        } catch (e) {
-            console.error('BDR failed for', sketchmap, e);
-        }
-    }
-    $('#loading-spinner').hide();
-    showSummaryPanel();
-    populateBDRResults();
-}
-
-
-async function bdrJunctionsFromAllGenBaseMap() {
-    if (!allGenBaseMap || Object.keys(allGenBaseMap).length === 0) {
-        alert('Please run Analyse first before using the BDR Calculator.');
-        return;
-    }
-
-    $('#loading-spinner').show()
-    const baseUrl = getServiceUrl('bdr');
-
-    for (const sketchmap of Object.keys(allGenBaseMap)) {
-        try {
-            const genLayer = allGenBaseMap[sketchmap]
-            const sketchLayer = allProcessedSketchMaps[sketchmap];
-            if (!genLayer || !sketchLayer) continue;
-
-            const response = await $.ajax({
-                headers: { "X-CSRFToken": $.cookie("csrftoken")},
-                url: `${baseUrl}/bdr/calculateJunctionsBDR/`,
-                type: 'POST',
-                data: {
-                    basemapdata: JSON.stringify(genLayer.toGeoJSON()),
-                    sketchmapdata: JSON.stringify(sketchLayer.toGeoJSON())
-                }
-            });
-            
-            if (!genResultArray[sketchmap]) genResultArray[sketchmap] = {};
-            genResultArray[sketchmap].Junc_r = response.r;
-            genResultArray[sketchmap].Junc_DI = response.DI;
-            genResultArray[sketchmap].Junc_phi = response.phi;
-            genResultArray[sketchmap].Junc_theta = response.theta;
-            genResultArray[sketchmap].Junc_alpha1 = response.alpha1;
-            genResultArray[sketchmap].Junc_alpha2 = response.alpha2;
-        } catch (e) {
-            console.error('BDR failed for', sketchmap, e);
-        }
-    }
-    $('#loading-spinner').hide();
-    showSummaryPanel();
-    populateBDRResults();
 }
 
 
@@ -597,11 +521,19 @@ function GenchangestyleOnHover(Array,BooleanGroup,GenBaseMap,sketchLayer){
 // service; the server skips any sub-measure whose group isn't listed.
 // If omitted or empty, the server treats it as "all groups selected" so
 // legacy callers keep working.
-async function analyseMultiMap (comp,acc,qaGroups) {
+// extras: optional {buildingsGMDA, junctionsGMDA, landmarksBDR, junctionsBDR};
+// the ticked ones run per sketch map, alongside completeness and QA.
+async function analyseMultiMap (comp,acc,qaGroups,extras) {
 if (BooleanEditSketchMode){
          saveSketchMap();
 }
 qaGroups = qaGroups || [];
+extras = extras || {};
+if (extras.junctionsGMDA) {
+    // Base map junctions are collected from every sketch map during the run.
+    layerGroup_junctions.clearLayers();
+    junctionGeoJsonPerSketchmap = {};
+}
     responseArray = {};
     genResultArray = {};
     qualresponseArray = {};
@@ -724,7 +656,7 @@ baseUrl = getServiceUrl('generalizations');
  $('#loading-spinner').show();
 
 try {
-    const resp = await $.ajax({
+    const resp = await Promise.resolve($.ajax({
       headers: { "X-CSRFToken": $.cookie("csrftoken") },
       url:  `${baseUrl}/generalizations/requestFME/`,
       type: 'POST',
@@ -735,7 +667,7 @@ try {
         aligndata: JSON.stringify(AlignmentArray[currentsketchMap]),
         sketchmapName: JSON.stringify(currentsketchMap)
       }
-    });
+    })).catch(function (e) { throw __serviceError('Generalization', e); });
 
     const fixedIndex = index;
 
@@ -762,26 +694,46 @@ try {
       ? analyzeQualitative(fixedIndex, currentsketchMap, removeMissingFeatures(processeddata.sketchdata), removeMissingFeatures(processeddata.metricdata), qaGroups)
       : Promise.resolve({});
 
-    const [completenessResponse, qualitativeResponse] = await Promise.all([
-      completenessPromise,
-      qualitativePromise
-    ]);
+    // GMDA/BDR for this sketch map, alongside completeness and QA. It never
+    // rejects; it is awaited even if completeness/QA fail, so nothing writes
+    // to this sketch map's results after the error handling below.
+    const extrasPromise = runExtrasForSketch(currentsketchMap, extras);
+
+    let completenessResponse, qualitativeResponse;
+    try {
+      [completenessResponse, qualitativeResponse] = await Promise.all([
+        completenessPromise,
+        qualitativePromise
+      ]);
+    } finally {
+      await extrasPromise;
+    }
 
     Object.assign(responseData, completenessResponse, qualitativeResponse);
 
     TemporaryAlignmentArray = JSON.parse(JSON.stringify(AlignmentArray));
     setResults_in_output_div(fixedIndex, responseData);
+    // Fill this row's GMDA/BDR columns now, not after all sketch maps.
+    populateGMDAResults();
+    populateBDRResults();
+    if (extras.junctionsGMDA) refreshJunctionLayers();
 
   } catch (error) {
     console.error("Error during analysis:", error);
+    var reason = __recordAnalysisFailure(currentsketchMap, null, error);
     delete responseArray[currentsketchMap];
     delete qualresponseArray[currentsketchMap];
     delete genResultArray[currentsketchMap];
+    // Drop a generalized map left over from an earlier run, so GMDA/BDR
+    // don't report stale numbers for a sketch map that just failed.
+    delete allGenBaseMap[currentsketchMap];
     if (cells[index]) {
         cells[index][0].innerHTML = currentsketchMap;
-        cells[index][1].innerHTML = "ERROR";
-        cells[index][2].innerHTML = "ERROR";
-        cells[index][3].innerHTML = "ERROR";
+        for (var c = 1; c <= 3; c++) {
+            cells[index][c].innerHTML = "ERROR";
+            cells[index][c].title = reason;   // hover to see why
+            cells[index][c].style.cursor = "help";
+        }
         }
   } finally {
     $('#loading-spinner').hide();
@@ -1147,7 +1099,7 @@ async function analyzeCompleteness(index, currentsketchMap, processedSketch, pro
             },
             error: function(jqXHR, textStatus, errorThrown) {
                 console.error('Error in completeness analysis:', errorThrown);
-                reject(errorThrown); // ✅ Rejecting in case of error
+                reject(__serviceError('Completeness', jqXHR));
             }
         });
     });
@@ -1204,6 +1156,7 @@ async function analyzeQualitative(index, currentsketchMap, processedSketch, proc
                     intervalLookupSM[currentsketchMap][f.properties.id] = f;
                 });
                 qualresponseArray[currentsketchMap] = response.qualitative_results;
+                if (typeof storeOPRA === 'function') storeOPRA(currentsketchMap, response);
                 qualRelationsBaseMap[index] = response.mmqcn;
                 qualRelationsSketchMap[index] = response.smqcn;
                 resolve(response.qualitative_results);
@@ -1211,7 +1164,7 @@ async function analyzeQualitative(index, currentsketchMap, processedSketch, proc
             },
             error: function(jqXHR, textStatus, errorThrown) {
                 console.error('Error in qualitative analysis:', errorThrown);
-                reject(errorThrown);
+                reject(__serviceError('Qualitative accuracy', jqXHR));
             },
         });
     });

@@ -142,7 +142,8 @@ function renderImageFile(file, location) {
             'On-route Features': layerGroupOnRoute,
             'Street Position': layerGroupStreetPos,
             'Linear Ordering' : linearOrdering,
-            'Junctions': layerGroup_junctions
+            'Junctions': layerGroup_junctions,
+            'OPRA angles': opraLayer
         }).addTo(baseMap);
         labelButton.addTo(baseMap);
         missingFeatureButton.addTo(baseMap);
@@ -159,8 +160,11 @@ $( "#loaded" ).prop( "disabled", false );
 
 
 
+// Streets get direction arrows automatically. Overlay graphics (e.g. the
+// OPRA angle arcs) opt out with the polyline option { noArrows: true }.
 function isPlainPolyline(layer) {
-  return (layer instanceof L.Polyline) && !(layer instanceof L.Polygon);
+  return (layer instanceof L.Polyline) && !(layer instanceof L.Polygon)
+      && !(layer.options && layer.options.noArrows);
 }
 
 function attachAutoArrows(layer, { size = 10 } = {}) {
@@ -752,6 +756,127 @@ function showpreviewModal(audit, type, routeArray) {
 
 
 
+// Ask which of the streets the validation service reversed (drawn opposite
+// to their base street) should stay reversed. Resolves with the sids to KEEP
+// AS DRAWN. While the dialog is open those sketch streets, and the base map
+// streets they are aligned to, are marked with a yellow highlight.
+function confirmStreetReversal(response) {
+  return new Promise(function (resolve) {
+    const flipped = response.orientation.flipped;
+    const lookups = (typeof buildGenIdLookups === 'function')
+      ? buildGenIdLookups(response.updated_alignment) : null;
+    const byId = {};
+    response.modifiedStreets.features.forEach(function (f) {
+      if (flipped.includes(f.properties.sid)) byId[f.properties.sid] = f;
+    });
+
+    // Base map street ids each sketch street is aligned to.
+    const baseIdsOf = {};
+    Object.keys(response.updated_alignment || {}).forEach(function (k) {
+      const v = response.updated_alignment[k];
+      if (k === 'checkAlignnum' || !v || !v.SketchAlign || !v.BaseAlign) return;
+      const sids = [].concat.apply([], Object.values(v.SketchAlign));
+      sids.forEach(function (sid) {
+        baseIdsOf[sid] = (baseIdsOf[sid] || []).concat((v.BaseAlign[0] || v.BaseAlign['0'] || []).map(String));
+      });
+    });
+
+    // Highlighter-pen yellow: a wide glow plus a narrower band. It is moved
+    // to the bottom of the map's vector layer (bringToBack), so it sits above
+    // the map image but BELOW the street lines and their direction arrows,
+    // which stay readable on top. No arrows of its own.
+    const HL_GLOW = { color: '#ffd600', weight: 20, opacity: 0.35, lineCap: 'round', noArrows: true, interactive: false };
+    const HL_BAND = { color: '#ffd600', weight: 9, opacity: 0.6, lineCap: 'round', noArrows: true, interactive: false };
+    const HOVER_GLOW = { weight: 28, opacity: 0.5 };
+    const HOVER_BAND = { weight: 13, opacity: 0.8 };
+    const sketchHL = L.layerGroup(), baseHL = L.layerGroup();
+    const layerOf = {};   // sid -> [geoJSON layers of its highlight on both maps]
+    const mark = function (sid, geojson, group) {
+      const glow = L.geoJSON(geojson, { style: HL_GLOW });
+      const band = L.geoJSON(geojson, { style: HL_BAND });
+      (layerOf[sid] = layerOf[sid] || []).push({ glow: glow, band: band });
+      group.addLayer(glow);
+      group.addLayer(band);
+    };
+    flipped.forEach(function (sid) {
+      if (byId[sid]) mark(sid, byId[sid], sketchHL);
+      const bids = baseIdsOf[sid] || [];
+      if (bids.length && typeof drawnItems !== 'undefined' && drawnItems) {
+        drawnItems.eachLayer(function (bl) {
+          const p = bl.feature && bl.feature.properties;
+          if (p && p.otype === 'Line' && bids.includes(String(p.id))) mark(sid, bl.toGeoJSON(), baseHL);
+        });
+      }
+    });
+    const showUnder = function (group, map) {
+      if (typeof map === 'undefined' || !map) return;
+      group.addTo(map);
+      // bands first, then glows, so each glow ends up lowest
+      Object.values(layerOf).forEach(function (list) {
+        list.forEach(function (h) { h.band.bringToBack(); });
+      });
+      Object.values(layerOf).forEach(function (list) {
+        list.forEach(function (h) { h.glow.bringToBack(); });
+      });
+    };
+    showUnder(sketchHL, typeof sketchMap !== 'undefined' ? sketchMap : null);
+    showUnder(baseHL, typeof baseMap !== 'undefined' ? baseMap : null);
+
+    const label = function (sid) {
+      const gen = lookups ? resolveGenId(sid, lookups) : '';
+      return 'Sketch street ' + sid + (gen && gen !== sid ? ' (base ' + gen + ')' : '');
+    };
+    const list = document.getElementById('orientList');
+    list.innerHTML = flipped.map(function (sid) {
+      return '<label class="orientRow" data-sid="' + sid + '" style="display:block; padding:2px 4px; cursor:pointer;">' +
+             '<input type="checkbox" class="orientCheck" data-sid="' + sid + '" checked> ' +
+             label(sid) + '</label>';
+    }).join('');
+    list.querySelectorAll('.orientRow').forEach(function (row) {
+      const hl = layerOf[row.dataset.sid] || [];
+      row.onmouseenter = function () {
+        row.style.background = '#fff8c4';
+        hl.forEach(function (h) { h.glow.setStyle(HOVER_GLOW); h.band.setStyle(HOVER_BAND); });
+      };
+      row.onmouseleave = function () {
+        row.style.background = '';
+        hl.forEach(function (h) {
+          h.glow.setStyle({ weight: HL_GLOW.weight, opacity: HL_GLOW.opacity });
+          h.band.setStyle({ weight: HL_BAND.weight, opacity: HL_BAND.opacity });
+        });
+      };
+    });
+
+    const modal = document.getElementById('orientModal');
+    modal.style.display = 'block';
+    // Drag by the header only (so clicks on the tick boxes never move it),
+    // to uncover either map.
+    document.getElementById('orientModalHeader').onmousedown = function (e) {
+      e.preventDefault();
+      const startX = e.clientX - modal.offsetLeft, startY = e.clientY - modal.offsetTop;
+      document.onmousemove = function (ev) {
+        modal.style.left = (ev.clientX - startX) + 'px';
+        modal.style.top = Math.max(0, ev.clientY - startY) + 'px';
+      };
+      document.onmouseup = function () { document.onmousemove = null; document.onmouseup = null; };
+    };
+    const finish = function (keep) {
+      modal.style.display = 'none';
+      sketchHL.remove();
+      baseHL.remove();
+      resolve(keep);
+    };
+    document.getElementById('orientApplyBtn').onclick = function () {
+      const keep = [];
+      list.querySelectorAll('.orientCheck').forEach(function (c) { if (!c.checked) keep.push(c.dataset.sid); });
+      finish(keep);
+    };
+    document.getElementById('orientKeepBtn').onclick = function () { finish(flipped.slice()); };
+    document.getElementById('orientCloseBtn').onclick = function () { finish(flipped.slice()); };
+  });
+}
+
+
 function callApplyValidate(selectedSnapGroups, selectedMergeGroups, type, routeArray) {
 
   if (type === "metric") {
@@ -793,10 +918,27 @@ function callApplyValidate(selectedSnapGroups, selectedMergeGroups, type, routeA
         route: JSON.stringify(routeArray),
         merge: JSON.stringify(selectedMergeGroups),
         snap: JSON.stringify(selectedSnapGroups),
-        alignment: JSON.stringify(alignmentArraySingleMap)
+        alignment: JSON.stringify(alignmentArraySingleMap),
+        // lets validation draw aligned streets in the base map's direction
+        basedata: JSON.stringify(drawnItems ? drawnItems.toGeoJSON() : {features: []})
       }
-    }).then(function (response) {
-
+    }).then(async function (response) {
+      // The validation service reversed aligned streets drawn opposite to
+      // their base street. Let the user keep any of them as drawn: those
+      // are flipped back here, before the sketch map is rebuilt.
+      if (response.orientation && response.orientation.flipped.length) {
+        const keep = await confirmStreetReversal(response);
+        if (keep.length) {
+          response.modifiedStreets.features.forEach(function (f) {
+            if (keep.includes(f.properties.sid) && f.geometry.type === 'LineString') {
+              f.geometry.coordinates.reverse();
+            }
+          });
+        }
+        console.log('Streets reversed to match the base map:',
+                    response.orientation.flipped.filter(s => !keep.includes(s)),
+                    'kept as drawn:', keep);
+      }
 
       aftersuccessfulvalidationsketch(response);
 
@@ -997,10 +1139,13 @@ drawnItems.eachLayer(function(blayer){
              "Original Sketch Map": sketchOriginalLayer,
             "Generalized_ids": sketchProcessedLayer,
             "Linear Ordering": linearOrdering,
-            'Junctions' : layerGroup_junctions_sm
+            'Junctions' : layerGroup_junctions_sm,
+            'OPRA angles': opraLayerSM
         }).addTo(sketchMap);
 
         sketchMaptitle = $(e.target).parent().attr("data-original-title");
+        // Show this sketch map's OPRA angles (base and sketch side).
+        if (typeof renderOPRA === 'function') renderOPRA();
         // Reload junction points for the newly selected sketchmap
         layerGroup_junctions_sm.clearLayers();
         if (typeof junctionGeoJsonPerSketchmap !== 'undefined' && junctionGeoJsonPerSketchmap[sketchMaptitle]) {
@@ -2436,10 +2581,81 @@ if (commonPair) {
             return pt[0].toFixed(3) + ',' + pt[1].toFixed(3);
         }
 
+        function __layerCount(layer) {
+            if (!layer || typeof layer.getLayers !== 'function') return 0;
+            return layer.getLayers().length;
+        }
+
+        // Sketch maps that have digitised features (base map excluded).
+        function __annotatedSketchNames() {
+            if (typeof allOriginalSketchMaps === 'undefined' || !allOriginalSketchMaps) return [];
+            return Object.keys(allOriginalSketchMaps).filter(function(n) {
+                return n !== baseMaptitle;
+            });
+        }
+
+        // Sketch map images uploaded in the thumbnail strip, annotated or not.
+        // imagesloader keeps each file name on the thumbnail's ratio box.
+        function __uploadedSketchNames() {
+            var names = [];
+            $('#SMholder [data-type="image"] [data-type="image-ratio-box"]').each(function() {
+                var n = $(this).attr('data-original-title') || $(this).attr('title');
+                if (n && n !== baseMaptitle && names.indexOf(n) === -1) names.push(n);
+            });
+            return names;
+        }
+
+        // Problems that stop the analysis before it starts. Returns a list
+        // of messages; empty means the run can go ahead.
+        function __preRunProblems(stats) {
+            var problems = [];
+            if (!baseMaptitle) {
+                problems.push('No base map is loaded. Upload a base map first.');
+            } else if (__layerCount(allOriginalSketchMaps[baseMaptitle]) === 0) {
+                problems.push('The base map "' + baseMaptitle + '" has no annotated features. ' +
+                              'Draw its streets and buildings and save them first.');
+            }
+
+            var all = __uploadedSketchNames();
+            __annotatedSketchNames().forEach(function(n) {
+                if (all.indexOf(n) === -1) all.push(n);
+            });
+            if (all.length === 0) {
+                problems.push('No sketch maps are loaded. Upload at least one sketch map.');
+                return problems;
+            }
+
+            var notAnnotated = all.filter(function(n) {
+                return __layerCount(allOriginalSketchMaps[n]) === 0;
+            });
+            if (notAnnotated.length > 0) {
+                problems.push('These sketch maps have no annotated features. ' +
+                              'Draw their features and save them first:\n  • ' +
+                              notAnnotated.join('\n  • '));
+            }
+
+            var noAlignment = Object.keys(stats).filter(function(n) {
+                return notAnnotated.indexOf(n) === -1 && stats[n].alignedFeatures === 0;
+            });
+            if (noAlignment.length > 0) {
+                problems.push('These sketch maps have no aligned features. ' +
+                              'Align at least one feature with the base map in each:\n  • ' +
+                              noAlignment.join('\n  • '));
+            }
+            return problems;
+        }
+
         function computeAnalysisStats() {
             var result = {};
             if (typeof AlignmentArray === 'undefined' || !AlignmentArray) return result;
+            // Every annotated sketch map, not only those with an alignment
+            // entry: a sketch map annotated but never aligned has no entry
+            // yet, and must still be reported as "no aligned features".
             var names = Object.keys(AlignmentArray);
+            __annotatedSketchNames().forEach(function(n) {
+                if (names.indexOf(n) === -1) names.push(n);
+            });
+            names = names.filter(function(n) { return n !== baseMaptitle; });
             for (var i = 0; i < names.length; i++) {
                 var smName = names[i];
                 var layer = (typeof allOriginalSketchMaps !== 'undefined') ? allOriginalSketchMaps[smName] : null;
@@ -2685,19 +2901,12 @@ if (commonPair) {
         // Fresh stats at run time in case alignments changed while the modal was open.
         var stats = computeAnalysisStats();
 
-        // --- HARD BLOCK: any sketchmap with zero aligned features cannot run
-        // completeness or generalization. No "continue anyway" — tell the user
-        // to fix it first.
-        var noAlignment = [];
-        for (var name in stats) {
-            if (stats[name].alignedFeatures === 0) noAlignment.push(name);
-        }
-        if (noAlignment.length > 0) {
-            alert(
-                'Cannot run analysis. The following sketchmap(s) have no aligned features.\n' +
-                'Please align at least one feature in each before running:\n\n• ' +
-                noAlignment.join('\n• ')
-            );
+        // --- HARD BLOCK: no base map, nothing annotated, or a sketch map with
+        // zero aligned features. No "continue anyway" — tell the user what
+        // to fix first.
+        var problems = __preRunProblems(stats);
+        if (problems.length > 0) {
+            alert('Cannot run analysis.\n\n' + problems.join('\n\n'));
             return;
         }
 
@@ -2743,24 +2952,33 @@ if (commonPair) {
 
         closeAnalyseModal();
 
-        // analyseMultiMap populates allGenBaseMap, which will then be used by GMDA calculators
-        // so, it must be finished first then the GMDA will run.
-        await analyseMultiMap(completeness, accuracy, qaGroups);
-
-        if (buildingsGMDA) {
-            await computeGMDAFromAllGenBaseMap();
+        analysisFailures = [];
+        try {
+            // One sketch map at a time: generalization, then completeness,
+            // QA and the ticked GMDA/BDR measures together, then its row.
+            await analyseMultiMap(completeness, accuracy, qaGroups, {
+                buildingsGMDA: buildingsGMDA,
+                junctionsGMDA: junctionsGMDA,
+                landmarksBDR:  landmarksBDR,
+                junctionsBDR:  junctionsBDR
+            });
+        } catch (err) {
+            console.error('Analysis stopped:', err);
+            $('#loading-spinner').hide();
+            alert('The analysis stopped with an error:\n\n' + __describeError(err) +
+                  '\n\nDetails are in the browser console (F12).');
+            return;
         }
 
-        if(junctionsGMDA){
-            await computeJunctionGMDAFromAllGenBaseMap();
-        }
+        if (typeof renderOPRA === 'function') renderOPRA();
 
-        if(landmarksBDR){
-            await bdrLandmarksFromAllGenBaseMap();
-        }
-
-        if(junctionsBDR) {
-            await bdrJunctionsFromAllGenBaseMap();
+        if (analysisFailures.length > 0) {
+            alert('The analysis finished, but some steps failed:\n\n' +
+                  analysisFailures.map(function(f) {
+                      return '• ' + f.sketchmap + ' — ' + f.reason;
+                  }).join('\n') +
+                  '\n\nRows marked ERROR show the reason when you hover over them. ' +
+                  'Details are in the browser console (F12).');
         }
     }
 

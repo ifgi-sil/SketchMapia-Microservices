@@ -1,6 +1,5 @@
 import json
 import numpy as np
-import geopandas as gpd
 import skimage as sk
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
@@ -46,17 +45,23 @@ def compute_mbr_points(dict_geometry, r_buffer = 1):
 def junctions_detector(data, map_type):
     """
     Detects automatically the junctions on a base map or sketch map.
+    data: list of (line id, GeoJSON geometry dict) pairs.
+
+    Plain lists instead of a GeoDataFrame: reading one value with
+    data[['id']].iloc[i, 0] built a new DataFrame each time, inside this
+    pairwise loop, which made a map with ~150 streets take several seconds.
+    The logic below is unchanged.
     """
     junctions = {} # stores the coordinates and the intersecting roads ids for each junction
     dict_mbr = {} # stores the MBR coordinates for each junction on the base map
     j_id = 0 # self-generated id for junctions
-    for i in range(data.shape[0]): # for each line
-        l1_id = data[['id']].iloc[i, 0]
-        l1_coords = data[['geometry']].iloc[i, 0]["coordinates"]
+    for i in range(len(data)): # for each line
+        l1_id = data[i][0]
+        l1_coords = data[i][1]["coordinates"]
         l1_ends = [l1_coords[0], l1_coords[-1]] # only the first and last points of the line
-        for j in range(i+1, data.shape[0]): # for each other unexplored line
-            l2_id = data[['id']].iloc[j, 0]
-            l2_coords = data[['geometry']].iloc[j, 0]["coordinates"]
+        for j in range(i+1, len(data)): # for each other unexplored line
+            l2_id = data[j][0]
+            l2_coords = data[j][1]["coordinates"]
             l2_ends = [l2_coords[0], l2_coords[-1]]
             for end1 in l1_ends: # try to find a common end between l1 & l2
                     for end2 in l2_ends:
@@ -88,8 +93,9 @@ def compute_LandmarksBDR(basemap_geojson, sketchmap_geojson):
     Returns a JSON file with the 6 BDR measures calculated on landmarks.
     """
     # Data preparation
-    bsm_data = gpd.GeoDataFrame(columns=["id", "SketchAlign", "geometry"]).set_geometry("geometry")
-    skm_data = gpd.GeoDataFrame(columns=["id", "geometry"]).set_geometry("geometry")
+    # (id, SketchAlign, geometry) / (id, geometry); plain lists, see junctions_detector
+    bsm_data = []
+    skm_data = []
     dict_align = {} # stores the (base map id, sketch map id) pairs
     X = [] # coordinates of points on the base map
     Y = [] # coordinates of points on the sketch map
@@ -99,7 +105,7 @@ def compute_LandmarksBDR(basemap_geojson, sketchmap_geojson):
         geometry_j = sketchmap_geojson["features"][j]["geometry"]
         if geometry_j["type"] in ("Polygon", "Point"): # only 1:1 polygons/points considered
             id_j = sketchmap_geojson["features"][j]["properties"]["id"]
-            skm_data.loc[skm_data.shape[0]] = [id_j, geometry_j]
+            skm_data.append((id_j, geometry_j))
 
     # Base map: creation of a subdataset with only 1:1 aligned polygons
     for i in range(len(basemap_geojson["features"])): # fills bsm_data
@@ -110,7 +116,7 @@ def compute_LandmarksBDR(basemap_geojson, sketchmap_geojson):
                 SketchAlign_i = basemap_geojson["features"][i]["properties"]["SketchAlign"]
                 if type(SketchAlign_i) != list or ( type(SketchAlign_i) == list and len(SketchAlign_i) == 1 ):
                     id_i = basemap_geojson["features"][i]["properties"]["id"]
-                    bsm_data.loc[bsm_data.shape[0]] = [id_i, SketchAlign_i, geometry_i]
+                    bsm_data.append((id_i, SketchAlign_i, geometry_i))
 
     # Landmarks alignment
                     if type(SketchAlign_i) == list:
@@ -120,9 +126,9 @@ def compute_LandmarksBDR(basemap_geojson, sketchmap_geojson):
 
     # MBRs calculation for the base map & sketch map
                     skm_id = dict_align[id_i]
-                    for k in range(skm_data.shape[0]):
-                        if str(skm_data[['id']].iloc[k, 0]) == str(skm_id):
-                            skm_geom = skm_data[['geometry']].iloc[k, 0] # geometry corresponding to skm_id
+                    for k in range(len(skm_data)):
+                        if str(skm_data[k][0]) == str(skm_id):
+                            skm_geom = skm_data[k][1] # geometry corresponding to skm_id
                     bsm_coords_mbr = compute_mbr_points(geometry_i)
                     skm_coords_mbr = compute_mbr_points(skm_geom)
                     X.extend(bsm_coords_mbr)
@@ -158,8 +164,9 @@ def compute_JunctionsBDR(basemap_geojson, sketchmap_geojson):
     Returns a JSON file with the 6 BDR measures calculated on junctions.
     """
     # Data preparation
-    bsm_data = gpd.GeoDataFrame(columns=["id", "SketchAlign", "geometry"]).set_geometry("geometry")
-    skm_data = gpd.GeoDataFrame(columns=["id", "geometry"]).set_geometry("geometry")
+    # (id, geometry) pairs; plain lists, see junctions_detector
+    bsm_data = []
+    skm_data = []
     X = [] # coordinates of points on the base map
     Y = [] # coordinates of points on the sketch map
 
@@ -168,7 +175,7 @@ def compute_JunctionsBDR(basemap_geojson, sketchmap_geojson):
         geometry_j = sketchmap_geojson["features"][j]["geometry"]
         if geometry_j["type"] == "LineString": # only 1:1 lines considered
             id_j = sketchmap_geojson["features"][j]["properties"]["id"]
-            skm_data.loc[skm_data.shape[0]] = [id_j, geometry_j]
+            skm_data.append((id_j, geometry_j))
 
     # Base map: creation of a subdataset with only 1:1 aligned polygons
     for i in range(len(basemap_geojson["features"])): # fills bsm_data
@@ -179,7 +186,7 @@ def compute_JunctionsBDR(basemap_geojson, sketchmap_geojson):
                 SketchAlign_i = basemap_geojson["features"][i]["properties"]["SketchAlign"]
                 if type(SketchAlign_i) != list or ( type(SketchAlign_i) == list and len(SketchAlign_i) == 1 ):
                     id_i = basemap_geojson["features"][i]["properties"]["id"]
-                    bsm_data.loc[bsm_data.shape[0]] = [id_i, SketchAlign_i, geometry_i]
+                    bsm_data.append((id_i, geometry_i))
 
     # Detection of junctions
     bsm_junctions, bsm_dict_mbr = junctions_detector(bsm_data, "basemap")
