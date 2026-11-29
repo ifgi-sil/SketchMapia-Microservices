@@ -1,186 +1,166 @@
 # -*- coding: utf-8 -*-
 """
-Created on Fri Feb 02 14:02:12 2018
-  -Computes linear ordering betweeen adjacent landmarks and street
+Order of landmarks and street segments along the route
+(Jan, Schwering, Schultz and Chipofya 2014, section 4.2.4).
 
-@author: s_jan001
+The route is read as a time line: its segments are chained in route order,
+each a closed interval from its start to its end junction (no geometric
+merge). Every selected landmark becomes an interval on that line by
+projecting its outline perpendicularly onto the route; it may start before
+or end after the route.
+
+Relations, as in the paper:
+  * landmark - landmark   for every pair of selected landmarks
+  * segment  - landmark   for every route segment and selected landmark
+Segment - segment relations are left out: which segments meet is measured
+by street connectivity, and their order is the route order, which the
+sketch copies from the base map.
+
+Each pair gets one of Allen's 13 interval relations ('allen', kept for
+detail) and the paper's coarse relation ('relation', used for scoring):
+  before  = <  m
+  after   = >  mi
+  overlap = =  o oi  d di  s si  f fi
+
+Landmark selection: see qualifier/route_settings.py. The landmarks near
+the route in the base map OR in the sketch map (union), related on both.
 """
-from qualifier.utils_i4l import (
-    computeMinMaxDist,
-    computeAdjacency,
-    linear_referencing,
-    get_defined_route
-)
-from shapely.ops import substring
-from shapely.geometry import mapping
+from shapely.geometry import LineString, mapping
+from shapely.ops import substring, unary_union
+
+from qualifier.route_settings import (ROUTE_LANDMARK_BUFFER, RouteTimeline, polygon_ids,
+                                      route_length, route_segments, sketch_buffer)
+
+# Allen's 13 relations of interval A with respect to interval B.
+COARSE = {
+    "before": "before", "meets": "before",
+    "after": "after", "met_by": "after",
+    "equals": "overlap", "overlaps": "overlap", "overlapped_by": "overlap",
+    "during": "overlap", "contains": "overlap",
+    "starts": "overlap", "started_by": "overlap",
+    "finishes": "overlap", "finished_by": "overlap",
+}
 
 
-# --------------------------------------------------
-# Allen Interval Algebra (clean implementation)
-# --------------------------------------------------
-
-def linear_ordering(interval_a, interval_b):
-    """
-    Compute Allen interval relation between two intervals.
-    interval format: {'interval': [start, end]}
-    """
-
-    A1, A2 = interval_a['interval']
-    B1, B2 = interval_b['interval']
-
-    # Normalize intervals
-    if A1 > A2:
-        A1, A2 = A2, A1
-    if B1 > B2:
-        B1, B2 = B2, B1
-
-    if A2 < B1:
-        return "before"
-    if A1 > B2:
-        return "after"
-    if A2 == B1:
+def allen_relation(a, b, eps=0.0):
+    """Allen's interval relation of a = (a1, a2) with respect to b = (b1, b2).
+    End points closer than eps count as equal: two buildings sharing a wall
+    'meet' on the route even when coordinate rounding (a transform, a
+    re-projection) leaves them a hair apart or overlapping."""
+    a1, a2 = min(a), max(a)
+    b1, b2 = min(b), max(b)
+    eq = lambda x, y: abs(x - y) <= eps
+    if eq(a2, b1) and not (eq(a1, b1) or eq(a2, b2)):
         return "meets"
-    if A1 == B2:
+    if eq(a1, b2) and not (eq(a1, b1) or eq(a2, b2)):
         return "met_by"
-    if A1 == B1 and A2 == B2:
+    if a2 < b1:
+        return "before"
+    if a1 > b2:
+        return "after"
+    if eq(a1, b1) and eq(a2, b2):
         return "equals"
-    if A1 == B1:
-        return "starts"
-    if A2 == B2:
-        return "finishes"
-    if A1 > B1 and A2 < B2:
+    if eq(a1, b1):
+        return "starts" if a2 < b2 else "started_by"
+    if eq(a2, b2):
+        return "finishes" if a1 > b1 else "finished_by"
+    if a1 > b1 and a2 < b2:
         return "during"
-    if A1 < B1 and A2 > B2:
+    if a1 < b1 and a2 > b2:
         return "contains"
-    if A1 < B1 < A2 < B2:
-        return "overlaps"
-    if B1 < A1 < B2 < A2:
-        return "overlapped_by"
-
-    return "undefined"
+    return "overlaps" if a1 < b1 else "overlapped_by"
 
 
-# --------------------------------------------------
-# Main qualification function
-# --------------------------------------------------
+# End points within this fraction of the route length count as equal.
+EQUAL_TOLERANCE = 1e-5
 
-def qualify_linear_ordering(data):
+
+def _relation(id1, id2, a, b, kind, eps=0.0):
+    fine = allen_relation(a, b, eps)
+    return {"obj 1": id1, "obj 2": id2, "relation": COARSE[fine], "allen": fine, "kind": kind}
+
+
+def select_route_landmarks(data, segments, context):
+    """Landmarks taking part, as (id, polygon), in data order, plus the ids
+    this map selects by its own buffer and the buffer used.
+
+    context keys (see route_settings.py):
+      route_landmarks_fixed   use exactly these (base map, second pass)
+      base_route_landmarks    sketch map: union of these and the sketch's
+                              own selection (buffer scaled by base_route_length,
+                              restricted to base_landmark_ids)
+      (none)                  base map, first pass: own selection
     """
-    Computes linear ordering relations between adjacent polygons
-    projected onto a defined route.
-    """
+    context = context or {}
+    polygons = [(d["attributes"]["id"], d["geometry"]) for d in data
+                if d["geometry"].geom_type == "Polygon"]
+    route = unary_union([g for _, g in segments])
+    buffer = ROUTE_LANDMARK_BUFFER
+    if "base_route_landmarks" in context:
+        buffer = sketch_buffer(route_length(segments), context.get("base_route_length"))
+    allowed = context.get("base_landmark_ids")
+    allowed = None if allowed is None else {str(i) for i in allowed}
+    own = [i for i, p in polygons if p.distance(route) <= buffer
+           and (allowed is None or str(i) in allowed)]
 
+    if "route_landmarks_fixed" in context:
+        wanted = {str(i) for i in context["route_landmarks_fixed"]}
+    elif "base_route_landmarks" in context:
+        wanted = {str(i) for i in context["base_route_landmarks"]} | {str(i) for i in own}
+    else:
+        wanted = {str(i) for i in own}
+    return [(i, p) for i, p in polygons if str(i) in wanted], own, buffer
+
+
+def qualify_linear_ordering(data, context=None):
     relation_set = "linearOrdering"
     arity = 2
 
-    # --------------------------------------
-    # Step 1: Extract route
-    # --------------------------------------
-
-    defined_route = get_defined_route(data)
-
-
-    if defined_route is None:
-        # No route marked -> return an empty relation set rather than
-        # raising, so the rest of the qualitative pipeline keeps running.
-        # analyzeQualitative in views.py then flags LO as skipped on the
-        # measurement side (empty totals).
+    segments = route_segments(data)
+    if not segments:
+        # No route: empty relation set; analyzeQualitative marks LO skipped.
         return relation_set, arity, {}, []
 
-    # --------------------------------------
-    # Step 2: Separate polygons and route
-    # --------------------------------------
-
-    polygons = [
-        obj for obj in data
-        if obj['geometry'].geom_type == 'Polygon'
-    ]
-
-
-    # --------------------------------------
-    # Step 3: Compute adjacency threshold
-    # --------------------------------------
-
-    polygon_list = [(i, obj['geometry']) for i, obj in enumerate(data)
-                    if obj['geometry'].geom_type == 'Polygon']
-
-    street_list = [(i, obj['geometry']) for i, obj in enumerate(data)
-                   if obj['geometry'].geom_type == 'LineString']
-
-    max_min_dist = computeMinMaxDist(polygon_list, street_list)
-
-    # --------------------------------------
-    # Step 4: Project adjacent polygons
-    # --------------------------------------
-    projected_features = []
-    route_length = defined_route.length
-
-    for poly in polygons:
-
-        is_adjacent = computeAdjacency(
-            poly['geometry'],
-            defined_route,
-            max_min_dist
-        )
-
-        if is_adjacent == "Adjacent":
-            intA, intB = linear_referencing(
-                poly['geometry'],
-                defined_route
-            )
-
-            start = min(intA, intB)
-            end = max(intA, intB)
-
-            # Extract route segment
-            segment = substring(defined_route, start, end)
-
-            feature = {
-                "type": "Feature",
-                "geometry": mapping(segment),
-                "properties": {
-                    "id": poly['attributes']['id'],
-                    "start": start,
-                    "end": end,
-                    "length": end - start
-                }
-            }
-
-            projected_features.append(feature)
-
-    # --------------------------------------
-    # Step 5: Pairwise interval relations
-    # --------------------------------------
-    projected_intervals = [
-        {
-            "id": f["properties"]["id"],
-            "interval": [
-                f["properties"]["start"],
-                f["properties"]["end"]
-            ]
-        }
-        for f in projected_features
-    ]
+    timeline = RouteTimeline(segments)
+    landmarks, own, buffer = select_route_landmarks(data, segments, context)
+    intervals = [(i, timeline.interval_of(p)) for i, p in landmarks]
+    eps = EQUAL_TOLERANCE * timeline.length
 
     results = []
+    for k in range(len(intervals)):
+        for m in range(k + 1, len(intervals)):
+            (i1, a), (i2, b) = intervals[k], intervals[m]
+            results.append(_relation(i1, i2, a, b, "landmark-landmark", eps))
+    for sid, _ in segments:
+        for lid, b in intervals:
+            results.append(_relation(sid, lid, timeline.intervals[sid], b, "segment-landmark", eps))
 
-    for i in range(len(projected_intervals)):
-        for j in range(i + 1, len(projected_intervals)):
+    # For the frontend: each landmark's interval drawn on the chained route
+    # (hover a landmark to see it), and the selection for the sketch map.
+    chained = []
+    for _, g in segments:
+        cs = list(g.coords) if g.geom_type == "LineString" else [c for part in g.geoms for c in part.coords]
+        chained.extend(cs if not chained else cs[1:])
+    route_line = LineString(chained) if len(chained) > 1 else None
+    interval_features = []
+    for lid, (s, e) in intervals:
+        props = {"id": lid, "start": s, "end": e, "length": e - s}
+        geom = None
+        if route_line is not None:
+            cs, ce = max(0.0, min(s, timeline.length)), max(0.0, min(e, timeline.length))
+            geom = mapping(substring(route_line, cs, ce))
+        interval_features.append({"type": "Feature", "geometry": geom, "properties": props})
 
-            A = projected_intervals[i]
-            B = projected_intervals[j]
-
-            relation = linear_ordering(A, B)
-
-            results.append({
-                "obj 1": A["id"],
-                "obj 2": B["id"],
-                "relation": relation
-            })
-    visualization_data = {
-        "route_length": route_length,
-        "interval_features": projected_features
+    modifiers = {
+        "route_length": timeline.length,
+        "segment_intervals": {str(sid): list(iv) for sid, iv in timeline.intervals.items()},
+        "route_landmarks": [lid for lid, _ in landmarks],
+        "own_route_landmarks": own,          # selected by this map's buffer
+        "landmark_ids": polygon_ids(data),
+        "buffer": buffer,
+        "interval_features": interval_features,
     }
+    return relation_set, arity, modifiers, results
 
 
-    return relation_set, arity, visualization_data, results
+qualify_linear_ordering.uses_context = True

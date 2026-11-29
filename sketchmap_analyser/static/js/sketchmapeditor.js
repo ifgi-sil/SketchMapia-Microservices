@@ -3115,21 +3115,6 @@ function toggleShowMore() {
     }
 }
 
-//event listener for the spatial accuracy checkbox
-document.addEventListener('DOMContentLoaded', function() {
-    document.getElementById('chkAccuracy').addEventListener('change', function() {
-    const isChecked = this.checked;
-    document.getElementById('chkPrecision').checked = isChecked;
-    document.getElementById('chkRecall').checked = isChecked;
-    document.getElementById('chkBuildTopo').checked = isChecked;
-    document.getElementById('chkStBuildTopo').checked = isChecked;
-    document.getElementById('chkStOrient').checked = isChecked;
-    document.getElementById('chkStConnect').checked = isChecked;
-    document.getElementById('chkBuildLR').checked = isChecked;
-    document.getElementById('chkBuildRouteLO').checked = isChecked;
-    });
-});
-
 
 function toggleShowMoreGMDA() {
     const panel = document.getElementById('showMoreOptionsGMDA');

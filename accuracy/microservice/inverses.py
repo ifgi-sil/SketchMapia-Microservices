@@ -30,12 +30,20 @@ def get_rcc8_inv_rel(rel):
 
 
 def get_linearOrdering_inv_rel(rel):
+    # coarse relations (Jan et al. 2014), used for scoring
+    if rel == "overlap":
+        return "overlap"
+    # fine Allen relations, as produced by qualify_linearOrdering
+    if rel == "met_by":
+        return "meets"
+    if rel == "contains":
+        return "during"
     if rel=="before":
         return "after"
     elif rel=="after":
         return "before"
     elif rel=="meets":
-        return "meet_by"
+        return "met_by"
     elif rel== "meet_by":
         return "meets"
     elif rel=="overlaps":
@@ -43,7 +51,7 @@ def get_linearOrdering_inv_rel(rel):
     elif rel=="overlapped_by":
         return "overlaps"
     elif rel == "during":
-        return "during_inv"
+        return "contains"
     elif rel == "during_inv":
         return "during"
     elif rel =="starts":

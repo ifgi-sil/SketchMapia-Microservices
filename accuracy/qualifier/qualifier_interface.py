@@ -8,8 +8,11 @@ from shapely.geometry import *
 
 class qualifier_interface:
     
-    def __init__(self, data, properties):
+    def __init__(self, data, properties, context=None):
         self.data = data
+        # Extra input for qualifiers that need the other map (e.g. the route
+        # measures receive the base map's landmark selection on a sketch map).
+        self.context = context or {}
         self.q_rep = {}
         self.q_rep['properties'] = properties
         self.q_rep['constraint_collection'] = []
@@ -23,7 +26,10 @@ class qualifier_interface:
     def qualify(self, fqualifier):
         
         qcn = {'constraints': []}
-        relation_set, arity, modifiers, relations = fqualifier(self.data)
+        if getattr(fqualifier, 'uses_context', False):
+            relation_set, arity, modifiers, relations = fqualifier(self.data, self.context)
+        else:
+            relation_set, arity, modifiers, relations = fqualifier(self.data)
         
         qcn['relation_set'] = relation_set
         qcn['arity'] = arity

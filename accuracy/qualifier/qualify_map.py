@@ -17,16 +17,21 @@ from qualifier.qualifier_collection import qualifier_functions
 # When ``groups`` is given (a subset of {'buildings','streets','streetbuilding'}),
 # only qualifier functions tagged with one of those groups are run; the
 # others are skipped entirely, saving the pairwise computation they would do.
-def qualify(data, data_properties, groups=None):
-    qualifier = qualifier_interface(data, data_properties)
+def qualify(data, data_properties, groups=None, context=None, only_context=False):
+    qualifier = qualifier_interface(data, data_properties, context)
 
-    # qualify each aspect in turn
+    # qualify each aspect in turn (only_context: just the qualifiers that
+    # take a context, i.e. the route measures, for the second base-map pass)
     for f in qualifier_functions(groups):
+        if only_context and not getattr(f, 'uses_context', False):
+            continue
         qualifier.qualify(f)
 
     return qualifier.current_qualitative_representation()
 
-def main_loader(mapID, geoJson, data_format, map_type, groups=None):
+# context: optional dict passed to qualifiers that declare uses_context
+# (the route measures get the base map's selection on a sketch map).
+def main_loader(mapID, geoJson, data_format, map_type, groups=None, context=None, only_context=False):
    # path = sys.argv[1]
     #data_format = sys.argv[2]
     #map_type = sys.argv[3]
@@ -48,7 +53,8 @@ def main_loader(mapID, geoJson, data_format, map_type, groups=None):
     if (not (data_properties == 0 or data == 0)):
         # get the qualitative representation for the whole map
 
-        qualitative_representation = qualify(data, data_properties, groups=groups)
+        qualitative_representation = qualify(data, data_properties, groups=groups, context=context,
+                                             only_context=only_context)
         #print ("QCN....:",qualitative_representation)
 
 

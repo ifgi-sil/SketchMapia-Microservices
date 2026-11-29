@@ -1320,10 +1320,13 @@ for (var i in Object.keys(responseArray)){
 
 // Each relation_set belongs to one of three domain groups. The per-sketchmap
 // relations file is rewritten so these show up under a group header.
+// Relation-set names as the QA service returns them ("RCC8" while RCC11 is
+// switched off; "DE9IM : line_polygon" from qualify_DE9IM_linepolygon). The
+// older names stay listed in case those qualifiers are switched back.
 var __qaGroups = [
-    ["Buildings-only",   ["rcc11"]],
+    ["Buildings-only",   ["RCC8", "rcc11", "RCC11"]],
     ["Streets-only",     ["streetTopology", "opra"]],
-    ["Street-building",  ["de9im", "leftRight", "linearOrdering"]]
+    ["Street-building",  ["DE9IM : line_polygon", "de9im", "leftRight", "linearOrdering"]]
 ];
 
 function __writeGroupedRelations(csvArr, collection, lookups) {

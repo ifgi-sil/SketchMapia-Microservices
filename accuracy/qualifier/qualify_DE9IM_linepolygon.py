@@ -61,6 +61,12 @@ def topological_relation_line_polygon(line, polygon, tol=1e-3):
     if (disjoint and distance <= tol) or (
             interiors_meet and left_or_right(line, polygon.exterior) != 'crosses'):
         return "touch"
+    # Meeting the polygon only on its outline (e.g. a building corner lying
+    # exactly on the street) is a touch too; it used to fall through to
+    # "unknown", so the same contact read "touch" on a map whose coordinates
+    # had been rounded (distance <= tol) and "unknown" on an exact one.
+    if not disjoint and not interiors_meet:
+        return "touch"
 
     # 4. In (line fully inside polygon with tolerance). A line farther than
     # tol from the polygon cannot lie inside its tol-buffer, so the buffer
