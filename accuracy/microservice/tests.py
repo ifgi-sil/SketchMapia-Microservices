@@ -7,13 +7,16 @@ from django.test import SimpleTestCase
 class AccuracyCompatibilityTests(SimpleTestCase):
     def test_identical_maps_preserve_qualitative_relations(self):
         features = []
-        for i, x in enumerate((10, 50), 1):
+        # Two buildings sharing a wall, both standing on the first street:
+        # RCC8 and DE9IM only relate pairs that touch, overlap or contain each
+        # other in at least one map, so each measure needs such a pair to run.
+        for i, x in enumerate((10, 15), 1):
             features.append({
                 'type': 'Feature',
                 'properties': {'id': i, 'feat_type': 'Landmark',
                                'SketchAlign': [f'S{i}'], 'aligned': True},
                 'geometry': {'type': 'Polygon', 'coordinates': [[
-                    [x, 10], [x + 5, 10], [x + 5, 15], [x, 15], [x, 10]
+                    [x, 0], [x + 5, 0], [x + 5, 5], [x, 5], [x, 0]
                 ]]},
             })
         for i, coordinates in enumerate((
