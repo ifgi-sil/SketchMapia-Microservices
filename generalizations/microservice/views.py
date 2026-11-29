@@ -56,62 +56,32 @@ def requestFME(request):
     sketchname = request.POST.get('sketchmapName')
     print ('sketchmap', sketchname)
 
-    USER_PROJ_DIR = "generalizedMap"
-
+    # Everything stays in memory: the inputs used to be written to fixed files
+    # in generalizedMap/ and read back, so two analyses running at the same
+    # time (two users on the server) could read each other's maps.
     baseMapdata = json.loads(basedata)
     sketchMapdata = json.loads(sketchdata)
     alignMapdata = json.loads(aligndata)
 
-    try:
-        Inputbasepath = os.path.join(USER_PROJ_DIR,"inputbaseMap"+".json")
-        Inputsketchpath = os.path.join(USER_PROJ_DIR,"inputsketchMap"+".json")
-        Inputaligndata =  os.path.join(USER_PROJ_DIR,"alignment"+".json")
-
-        if os.path.exists(Inputbasepath):
-            os.remove(Inputbasepath)
-        f = open(Inputbasepath, "a+")
-        f.write(json.dumps(baseMapdata,indent=4))
-        f.close()
-
-        if os.path.exists(Inputsketchpath):
-            os.remove(Inputsketchpath)
-        f = open(Inputsketchpath, "a+")
-        f.write(json.dumps(sketchMapdata,indent=4))
-        f.close()
-
-        if os.path.exists(Inputaligndata):
-            os.remove(Inputaligndata)
-        f = open(Inputaligndata, "a+")
-        f.write(json.dumps(alignMapdata,indent=4))
-        f.close()
-    except IOError:
-        print("Files written")
-
-    result= spatial_transformation()
+    result= spatial_transformation(baseMapdata, sketchMapdata, alignMapdata)
 
     return HttpResponse(result)
 
-missingstreet = None
-def spatial_transformation():
-    USER_PROJ_DIR = "generalizedMap"
-    Inputbasepath = os.path.join(USER_PROJ_DIR,"inputbaseMap"+".json")
-    Inputsketchpath = os.path.join(USER_PROJ_DIR,"inputsketchMap"+".json")
-    Inputaligndata =  os.path.join(USER_PROJ_DIR,"alignment"+".json")
+def spatial_transformation(base_input, sketch_input, align_input):
+    """Generalize one sketch map against the base map.
 
-    base = open(Inputbasepath)
-    sketch = open(Inputsketchpath)
-    align = open(Inputaligndata)
+    base_input / sketch_input / align_input: the parsed request data. They are
+    not modified; the steps below that need the original maps again get
+    fresh copies (formerly re-read from the input files)."""
+    # Streets merged away as missing (junction merge); per request, it used to
+    # be a module-level global that carried over to the next request.
+    missingstreet = None
 
-    data_ip = json.load(base)
-    data_ips = json.load(sketch)
-
-
-
-
-
+    data_ip = deepcopy(base_input)
+    data_ips = deepcopy(sketch_input)
 
     # returns JSON object as a dictionary
-    data = json.load(align)
+    data = deepcopy(align_input)
     amal_ids = []
     ng_id_1 = []
     c_ids =[]
@@ -842,8 +812,7 @@ def spatial_transformation():
 
 
     # Roundabout Collapse ...........................................................
-    sketch = open(Inputsketchpath)
-    sketchdata= json.load(sketch)
+    sketchdata = deepcopy(sketch_input)
     s_rac_l = []
     for sublist in s_rac_ids:
         for sid in sublist:
@@ -1271,8 +1240,7 @@ def spatial_transformation():
 
     feature_collection = FeatureCollection(features)
 
-    base = open(Inputbasepath)
-    base_data = json.load(base)
+    base_data = deepcopy(base_input)
     # Create a dictionary to map "id" to base data properties
     id_to_properties = {feature["properties"]["id"]: feature["properties"] for feature in base_data["features"]}
 
@@ -1429,7 +1397,7 @@ def spatial_transformation():
             ToBeMergedSegmentsGDF = gpd.GeoDataFrame.from_features(basefeaturesForJM)
             overlay = gpd.overlay(missinggdf, ToBeMergedSegmentsGDF, how='intersection', keep_geom_type=False)
             id_counts = overlay['id_1'].value_counts()
-            global missingstreet
+            nonlocal missingstreet
             missingstreet = id_counts[id_counts >= 4].index
             if  len(missingstreet) != 0:
                 missingstreetsGeom = [geo for geo in data_ip['features'] if geo['properties']['id'] in missingstreet]
@@ -1622,7 +1590,6 @@ def spatial_transformation():
         return list(x)  # works for lists, tuples, sets, etc.
 
     for x, prop in zip(mis_res_l, mis_ids_l_prop):
-        global missingstreet
         temp_loop_id=[]
         if loop_ids is not None and len(loop_ids)!=0:
             temp_loop_id = loop_ids[0]
@@ -1699,9 +1666,6 @@ def spatial_transformation():
             print("check sketch", sid_to_gen_id[sid])
 
     # print(combined_feature_collection)
-    align.close()
-    base.close()
-    sketch.close()
 
     # Weighted-measurement-scheme flags: on_route for every feature,
     # street_position (end/middle) for every street. Downstream scoring
@@ -1736,13 +1700,8 @@ def spatial_transformation():
         except Exception as exc:
             print("annotate_generalization_weights failed:", exc)
 
-    outputpath =  os.path.join(USER_PROJ_DIR,"generalizedoutputMap"+".json")
-    if os.path.exists(outputpath):
-        os.remove(outputpath)
-    f = open(outputpath, "a+")
-    f.write(json.dumps(combined_feature_collection,indent=4))
-    f.close()
-
+    # (no longer written to generalizedMap/generalizedoutputMap.json: that
+    # file is shared by all requests; the files there are now test fixtures)
     return(json.dumps(combined_feature_collection,indent=4))
 
 
