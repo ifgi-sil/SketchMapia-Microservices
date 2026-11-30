@@ -19,6 +19,17 @@ jobs:
         with:
           fetch-depth: 0   # full history + tags, needed for git describe
 
+      # The weighted scores need the shared weights code and the weights file
+      # from the repository root, outside the generalizations / completeness
+      # build contexts: copy them in, so the server's images contain them
+      # (the server pulls these images and mounts nothing).
+      - name: Bundle the shared weights code
+        run: |
+          for s in generalizations completeness; do
+            cp -r shared "$s/shared"
+            cp measurement_config.json "$s/measurement_config.json"
+          done
+
       - name: Set lowercase owner and version info
         id: vars
         run: |

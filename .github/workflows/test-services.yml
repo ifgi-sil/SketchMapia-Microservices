@@ -14,6 +14,14 @@ jobs:
         service: [sketchmap_analyser, generalizations, validation, completeness, accuracy, gmda, bdr]
     steps:
       - uses: actions/checkout@v4
+      # The weighted scores need the shared weights code and the weights file
+      # from the repository root, which lie outside these services' build
+      # context; copy them in so the image is built (and tested) with them.
+      - name: Bundle the shared weights code
+        if: matrix.service == 'generalizations' || matrix.service == 'completeness'
+        run: |
+          cp -r shared ${{ matrix.service }}/shared
+          cp measurement_config.json ${{ matrix.service }}/measurement_config.json
       - name: Build Linux amd64 image
         run: docker build --platform linux/amd64 -t service-test ./${{ matrix.service }}
       - name: Check dependencies, migrations and regression tests
