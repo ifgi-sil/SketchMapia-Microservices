@@ -63,6 +63,9 @@ var hostName
 var intervalLookup = {};
 var intervalLookupSM = {};
 var junctionGeoJsonPerSketchmap = {};
+// Base map junctions found by Junctions GMDA for each sketch map (each run
+// uses that sketch map's generalized base map and has its own matched flags).
+var junctionBaseGeoJsonPerSketchmap = {};
 
 
 
@@ -215,10 +218,10 @@ function renderMbrLayers(sketchmapName) {
         if (!stored) continue;
         if (stored.baseMbr)   addMbrGeoJson(stored.baseMbr, g.baseMbr);
         if (stored.sketchMbr) addMbrGeoJson(stored.sketchMbr, g.sketchMbr);
-        // The groups are filled but NOT switched on: tick "GMDA 8-point MBR" / "BDR 8-point MBR"
-        // in the layer box of each map to show them. They only have to be attached to the maps here.
-        if (typeof baseMap !== 'undefined' && baseMap) g.baseMbr.addTo(baseMap);
-        if (typeof sketchMap !== 'undefined' && sketchMap) g.sketchMbr.addTo(sketchMap);
+        // The groups are only filled, NOT switched on: tick "GMDA 8-point MBR" /
+        // "BDR 8-point MBR" in the layer box of each map to show them. A group that
+        // is already ticked shows the new content at once. (Adding the groups to the
+        // maps here used to switch them on at every sketch map change.)
     }
 }
 
@@ -234,6 +237,7 @@ function renderMbrLayers(sketchmapName) {
 // ---------------------------------------------------------------------------
 function __junctionMarker(feature, latlng) {
     return L.circleMarker(latlng, {
+        pane: 'junctionPane',   // created by ensureTopPanes in sketchmapeditor.js
         radius: feature.properties.matched ? 7 : 5,
         fillColor: feature.properties.matched ? '#00ff40' : '#059318',
         color: '#ffffff',
@@ -302,13 +306,25 @@ async function gmdaJunctionsForSketch(sketchmap) {
     if (r.sketchmapJunctions) {
         junctionGeoJsonPerSketchmap[sketchmap] = r.sketchmapJunctions;
     }
-    // Base map junctions go into the shared base map layer.
+    // Base map junctions, kept per sketch map too: the base map shows only the
+    // selected sketch map's set (renderBaseJunctions), not every set stacked.
     if (r.basemapJunctions && r.basemapJunctions.features.length > 0) {
-        L.geoJSON(r.basemapJunctions, {
-            pointToLayer: __junctionMarker,
-            onEachFeature: __junctionTooltip
-        }).addTo(layerGroup_junctions);
+        junctionBaseGeoJsonPerSketchmap[sketchmap] = r.basemapJunctions;
     }
+}
+
+// Base map Junctions layer: the selected sketch map's base junctions, or
+// nothing in the multiple-sketch-maps overview / when it has none.
+function renderBaseJunctions() {
+    layerGroup_junctions.clearLayers();
+    if (typeof sketchOverviewActive !== 'undefined' && sketchOverviewActive) return;
+    if (typeof sketchMaptitle === 'undefined' || !sketchMaptitle) return;
+    var data = junctionBaseGeoJsonPerSketchmap[sketchMaptitle];
+    if (!data) return;
+    L.geoJSON(data, {
+        pointToLayer: __junctionMarker,
+        onEachFeature: __junctionTooltip
+    }).addTo(layerGroup_junctions);
 }
 
 async function bdrLandmarksForSketch(sketchmap) {
@@ -340,9 +356,10 @@ function runExtrasForSketch(sketchmap, extras) {
     return Promise.all(jobs);
 }
 
-// Show the junction layers: base junctions of every analysed sketch map,
-// and the active sketch map's junctions on the sketch map.
+// Show the junction layers of the active sketch map: its base junctions on
+// the base map and its sketch junctions on the sketch map.
 function refreshJunctionLayers() {
+    renderBaseJunctions();
     if (typeof baseMap !== 'undefined' && baseMap) layerGroup_junctions.addTo(baseMap);
     if (typeof sketchMap !== 'undefined' && sketchMap !== null) {
         layerGroup_junctions_sm.clearLayers();
@@ -586,6 +603,7 @@ if (extras.junctionsGMDA) {
     // Base map junctions are collected from every sketch map during the run.
     layerGroup_junctions.clearLayers();
     junctionGeoJsonPerSketchmap = {};
+    junctionBaseGeoJsonPerSketchmap = {};
 }
     responseArray = {};
     genResultArray = {};
@@ -772,7 +790,9 @@ try {
     populateBDRResults();
     if (extras.junctionsGMDA) refreshJunctionLayers();
     // GMDA / BDR 8-point MBR layers of the sketch map on screen (filled, not switched on)
-    if ((extras.buildingsGMDA || extras.landmarksBDR) && typeof sketchMaptitle !== 'undefined' && sketchMaptitle) {
+    // Skipped in the overview; selecting the sketch map draws them.
+    if ((extras.buildingsGMDA || extras.landmarksBDR) && typeof sketchMaptitle !== 'undefined' && sketchMaptitle
+            && !sketchOverviewActive) {
         renderMbrLayers(sketchMaptitle);
     }
 
@@ -796,6 +816,14 @@ try {
   } finally {
     $('#loading-spinner').hide();
   }
+}
+
+// The loop above left the base map's 'aligned' flags on the last analysed
+// sketch map. Put back the alignment of the sketch map that is selected,
+// so later restyling (hover, clicks, show/hide missing) shows its features.
+if (typeof sketchMaptitle !== 'undefined' && sketchMaptitle && AlignmentArray[sketchMaptitle]) {
+    restoreBaseAlignment(AlignmentArray[sketchMaptitle]);
+    if (!sketchOverviewActive) styleLayers();   // the overview keeps the base map neutral
 }
 
 }
@@ -993,12 +1021,15 @@ function generalizedMapExtract(index,currentsketchMap,alignmentArraySingleMap,re
                 GenStyleLayers(GenBaseMap);
                 Genhoverfunction(allOriginalSketchMaps[currentsketchMap],GenBaseMap);
 
-                // On-route overlay: show only features with on_route === true,
+                // On-route overlay: show only features with on_route === true
+                // that were actually sketched (missing ones are hidden),
                 // highlighted so the current adjacency classification is easy
                 // to inspect against the base map.
                 var onRouteLayer = L.geoJSON(baseMapProc, {
+                    pane: 'onRoutePane',   // kept above all other layers
                     filter: function (feature) {
-                        return (feature.properties || {}).on_route === true;
+                        var p = feature.properties || {};
+                        return p.on_route === true && !p.missing;
                     },
                     style: function (feature) {
                         return (feature.geometry && feature.geometry.type === 'LineString')
@@ -1008,6 +1039,7 @@ function generalizedMapExtract(index,currentsketchMap,alignmentArraySingleMap,re
                     },
                     pointToLayer: function (feature, latlng) {
                         return L.circleMarker(latlng, {
+                            pane: 'onRoutePane',
                             radius: 6, color: '#e6194b', fillColor: '#e6194b',
                             fillOpacity: 0.6
                         });
@@ -1019,7 +1051,8 @@ function generalizedMapExtract(index,currentsketchMap,alignmentArraySingleMap,re
                 // the connectivity-based classification can be eyeballed.
                 var streetPosLayer = L.geoJSON(baseMapProc, {
                     filter: function (feature) {
-                        return feature.geometry && feature.geometry.type === 'LineString';
+                        return feature.geometry && feature.geometry.type === 'LineString'
+                            && !(feature.properties || {}).missing;
                     },
                     style: function (feature) {
                         var pos = (feature.properties || {}).street_position;
@@ -1032,7 +1065,10 @@ function generalizedMapExtract(index,currentsketchMap,alignmentArraySingleMap,re
                 });
                 allStreetPosLayer[currentsketchMap] = streetPosLayer;
 
-                if (currentsketchMap == sketchMaptitle) {
+                // Not in the multiple-sketch-maps overview: the base map stays
+                // neutral there, and these are drawn when the sketch map is selected.
+                if (currentsketchMap == sketchMaptitle && !sketchOverviewActive) {
+                    layerGroupBasemapGen.clearLayers();   // e.g. this sketch map's map from an earlier run
                     allGenBaseMap[sketchMaptitle].addTo(layerGroupBasemapGen);
                     layerGroupOnRoute.clearLayers();
                     layerGroupStreetPos.clearLayers();
@@ -1291,15 +1327,30 @@ function genWeightedOn(){
     return !!(el && el.checked);
 }
 
+// Completeness as a percentage with 2 decimals, or "--" when there is
+// nothing to compare against (0/0: e.g. a base map without streets).
+function __completenessPct(num, den) {
+    return den > 0 ? (num / den * 100).toFixed(2) : "--";
+}
+
+// Weighted completeness from the completeness service. It returns 0.0 for
+// 0/0, so the total weight (the denominator) decides: 0 -> "--".
+// `missing` is what to show when the service sent no weighted value.
+function __weightedCompleteness(value, totalWeight, missing) {
+    if (value == null) return missing;
+    if (totalWeight === 0) return "--";
+    return value;
+}
+
 function setResults_in_output_div(index,resp){
        var cw = compWeightedOn();
        var gw = genWeightedOn();
        var gen = genResultArray[resp.sketchMapID];
-       var streetComp = ((resp.totalSketchedStreets+gen.abstExiStreets)/(resp.toal_mm_streets +gen.abstExiStreets)*100).toFixed(2);
-       var lmComp = ((resp.totalSketchedLandmarks+ gen.absExiBuildings)/(resp.total_mm_landmarks+ gen.absExiBuildings)*100).toFixed(2);
+       var streetComp = __completenessPct(resp.totalSketchedStreets + gen.abstExiStreets, resp.toal_mm_streets + gen.abstExiStreets);
+       var lmComp = __completenessPct(resp.totalSketchedLandmarks + gen.absExiBuildings, resp.total_mm_landmarks + gen.absExiBuildings);
        cells[index][0].innerHTML = resp.sketchMapID;
        cells[index][2].innerHTML = gen.overallGen + (gw ? " (W: " + gen.overallGenWeighted + ")" : "");
-       cells[index][1].innerHTML = streetComp + "   " + lmComp + (cw ? " (W: " + (resp.streetWeightedCompleteness != null ? resp.streetWeightedCompleteness : "-") + "  " + (resp.landmarkWeightedCompleteness != null ? resp.landmarkWeightedCompleteness : "-") + ")" : "");
+       cells[index][1].innerHTML = streetComp + "   " + lmComp + (cw ? " (W: " + __weightedCompleteness(resp.streetWeightedCompleteness, resp.totalStreetWeight, "-") + "  " + __weightedCompleteness(resp.landmarkWeightedCompleteness, resp.totalLandmarkWeight, "-") + ")" : "");
        cells[index][3].innerHTML = resp.precision + "    " + resp.recall;
 
 }
@@ -1331,12 +1382,13 @@ for (var i in Object.keys(responseArray)){
         CompletenessSummaryCSV.push(sketchmap);
         CompletenessSummaryCSV.push("Completeness");
         CompletenessSummaryCSV.push("Spatial Features , Features in Original Metric map, Features in Generalized Metric map (Excluding Groups) , Drawn Features in Sketch map (Excluding Group), Completeness");
-        CompletenessSummaryCSV.push("Street segments(excluding group alignments)" + "," + streetCountBeforeGen + "," + responseArray[sketchmap].toal_mm_streets + "," + responseArray[sketchmap].totalSketchedStreets + ',' + responseArray[sketchmap].streetCompleteness );
-        CompletenessSummaryCSV.push("Landmarks(excluding group alignments)" + "," + lmCountBeforeGen + "," + responseArray[sketchmap].total_mm_landmarks + "," + responseArray[sketchmap].totalSketchedLandmarks + ',' + responseArray[sketchmap].landmarkCompleteness);
+        // The service sends 0.0 for 0/0; show "--" when the base count is 0.
+        CompletenessSummaryCSV.push("Street segments(excluding group alignments)" + "," + streetCountBeforeGen + "," + responseArray[sketchmap].toal_mm_streets + "," + responseArray[sketchmap].totalSketchedStreets + ',' + (responseArray[sketchmap].toal_mm_streets > 0 ? responseArray[sketchmap].streetCompleteness : "--") );
+        CompletenessSummaryCSV.push("Landmarks(excluding group alignments)" + "," + lmCountBeforeGen + "," + responseArray[sketchmap].total_mm_landmarks + "," + responseArray[sketchmap].totalSketchedLandmarks + ',' + (responseArray[sketchmap].total_mm_landmarks > 0 ? responseArray[sketchmap].landmarkCompleteness : "--"));
         CompletenessSummaryCSV.push("No. of group alignments in Streets" + "," + genResultArray[sketchmap].abstExiStreets);
         CompletenessSummaryCSV.push("No. of groups alignments in Landmarks" + "," + genResultArray[sketchmap].absExiBuildings);
-        CompletenessSummaryCSV.push("Street segments(including group alignments)" + "," + streetCountBeforeGen + "," + (responseArray[sketchmap].toal_mm_streets +genResultArray[sketchmap].abstExiStreets)  + "," + (responseArray[sketchmap].totalSketchedStreets+genResultArray[sketchmap].abstExiStreets) + ',' + (responseArray[sketchmap].totalSketchedStreets+genResultArray[sketchmap].abstExiStreets)/(responseArray[sketchmap].toal_mm_streets +genResultArray[sketchmap].abstExiStreets)*100);
-        CompletenessSummaryCSV.push("Landmarks(including group alignments)" + "," + lmCountBeforeGen + "," + (responseArray[sketchmap].total_mm_landmarks+ genResultArray[sketchmap].absExiBuildings) + "," + (responseArray[sketchmap].totalSketchedLandmarks+ genResultArray[sketchmap].absExiBuildings) + ',' + (responseArray[sketchmap].totalSketchedLandmarks+ genResultArray[sketchmap].absExiBuildings)/(responseArray[sketchmap].total_mm_landmarks+ genResultArray[sketchmap].absExiBuildings)*100);
+        CompletenessSummaryCSV.push("Street segments(including group alignments)" + "," + streetCountBeforeGen + "," + (responseArray[sketchmap].toal_mm_streets +genResultArray[sketchmap].abstExiStreets)  + "," + (responseArray[sketchmap].totalSketchedStreets+genResultArray[sketchmap].abstExiStreets) + ',' + __completenessPct(responseArray[sketchmap].totalSketchedStreets+genResultArray[sketchmap].abstExiStreets, responseArray[sketchmap].toal_mm_streets +genResultArray[sketchmap].abstExiStreets));
+        CompletenessSummaryCSV.push("Landmarks(including group alignments)" + "," + lmCountBeforeGen + "," + (responseArray[sketchmap].total_mm_landmarks+ genResultArray[sketchmap].absExiBuildings) + "," + (responseArray[sketchmap].totalSketchedLandmarks+ genResultArray[sketchmap].absExiBuildings) + ',' + __completenessPct(responseArray[sketchmap].totalSketchedLandmarks+ genResultArray[sketchmap].absExiBuildings, responseArray[sketchmap].total_mm_landmarks+ genResultArray[sketchmap].absExiBuildings));
         CompletenessSummaryCSV.push("Missing Features,\"" + missingFeaturesIds[i].join(",") + "\"");
         CompletenessSummaryCSV.push("ExtraFeatures" + "," + extraFeaturesIds[i]);
         var streetcomp = (responseArray[sketchmap].totalSketchedStreets+genResultArray[sketchmap].abstExiStreets)/(responseArray[sketchmap].toal_mm_streets +genResultArray[sketchmap].abstExiStreets)*100;
@@ -1344,7 +1396,7 @@ for (var i in Object.keys(responseArray)){
         CompletenessSummaryCSV.push("AverageCompleteness" + "," + (streetcomp + buildingcomp)/2);
         var totalFeaturecountinBasemap = (responseArray[sketchmap].toal_mm_streets +genResultArray[sketchmap].abstExiStreets)+(responseArray[sketchmap].total_mm_landmarks+ genResultArray[sketchmap].absExiBuildings)
         var totalFeaturecountinSketchmap = (responseArray[sketchmap].totalSketchedStreets+genResultArray[sketchmap].abstExiStreets) + (responseArray[sketchmap].totalSketchedLandmarks+ genResultArray[sketchmap].absExiBuildings)
-        CompletenessSummaryCSV.push("OverallCompleteness" + "," + totalFeaturecountinSketchmap/totalFeaturecountinBasemap*100 );
+        CompletenessSummaryCSV.push("OverallCompleteness" + "," + __completenessPct(totalFeaturecountinSketchmap, totalFeaturecountinBasemap) );
         CompletenessSummaryCSV.push("   ");
 }
 }
@@ -1558,13 +1610,14 @@ for (var i in Object.keys(genResultArray)) {
     // Safety checks
     if (!comp) continue;
 
-    var streetCompleteness =
-        (comp.totalSketchedStreets + genResultArray[sketchmap].abstExiStreets) /
-        (comp.toal_mm_streets + genResultArray[sketchmap].abstExiStreets) * 100;
+    // Strings: 2-decimal percentages, or "--" for 0/0.
+    var streetCompleteness = __completenessPct(
+        comp.totalSketchedStreets + genResultArray[sketchmap].abstExiStreets,
+        comp.toal_mm_streets + genResultArray[sketchmap].abstExiStreets);
 
-    var landmarkCompleteness =
-        (comp.totalSketchedLandmarks + genResultArray[sketchmap].absExiBuildings) /
-        (comp.total_mm_landmarks + genResultArray[sketchmap].absExiBuildings) * 100;
+    var landmarkCompleteness = __completenessPct(
+        comp.totalSketchedLandmarks + genResultArray[sketchmap].absExiBuildings,
+        comp.total_mm_landmarks + genResultArray[sketchmap].absExiBuildings);
 
 var recall = qa ? qa.recall : "";
 var precision = qa ? qa.precision : "";
@@ -1574,9 +1627,9 @@ var precision = qa ? qa.precision : "";
         sketchmap + "," +
         genResultArray[sketchmap].overallGen + "," +
         (_gw ? (genResultArray[sketchmap].overallGenWeighted + ",") : "") +
-        streetCompleteness.toFixed(2) + "," +
-        landmarkCompleteness.toFixed(2) + "," +
-        (_cw ? ((comp.streetWeightedCompleteness != null ? comp.streetWeightedCompleteness : "") + "," + (comp.landmarkWeightedCompleteness != null ? comp.landmarkWeightedCompleteness : "") + "," + (comp.overallWeightedCompleteness != null ? comp.overallWeightedCompleteness : "") + ",") : "") +
+        streetCompleteness + "," +
+        landmarkCompleteness + "," +
+        (_cw ? (__weightedCompleteness(comp.streetWeightedCompleteness, comp.totalStreetWeight, "") + "," + __weightedCompleteness(comp.landmarkWeightedCompleteness, comp.totalLandmarkWeight, "") + "," + (comp.overallWeightedCompleteness != null ? comp.overallWeightedCompleteness : "") + ",") : "") +
         recall + "," +
         precision+ "," +
         genResultArray[sketchmap].om + "," +

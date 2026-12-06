@@ -1325,7 +1325,11 @@ def spatial_transformation(base_input, sketch_input, align_input):
         otherthanmissing = [geo for geo in data_ip['features'] if
                             geo['properties']['id'] not in m_ids and geo['geometry']['type'] == 'LineString']
         missing = [geo for geo in data_ip['features'] if geo['properties']['id'] in m_ids]
-        if missing:
+        # No aligned (non-missing) streets, e.g. a sketch map where only
+        # buildings were aligned: no street can connect to a missing one, so
+        # there is no junction merge. An empty GeoDataFrame has no geometry
+        # column, and gpd.overlay would raise on it.
+        if missing and otherthanmissing:
             otherthanmissingGDF = gpd.GeoDataFrame.from_features(otherthanmissing)
             missingGDF = gpd.GeoDataFrame.from_features(missing)
             result = gpd.overlay(otherthanmissingGDF, missingGDF, how='intersection', keep_geom_type=False)

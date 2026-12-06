@@ -138,7 +138,9 @@ function __opraDraw(group, items, idName) {
 function renderOPRA() {
     opraLayer.clearLayers();
     opraLayerSM.clearLayers();
-    var d = (typeof sketchMaptitle !== 'undefined') ? opraLookup[sketchMaptitle] : null;
+    // Multiple-sketch-maps overview: no sketch map selected, draw nothing.
+    if (typeof sketchOverviewActive !== 'undefined' && sketchOverviewActive) return;
+    var d =(typeof sketchMaptitle !== 'undefined') ? opraLookup[sketchMaptitle] : null;
     if (!d) return;
 
     // Base relations, by the direct and the reversed pair (as the backend).

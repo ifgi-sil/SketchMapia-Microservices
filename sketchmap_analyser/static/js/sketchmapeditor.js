@@ -27,6 +27,18 @@ var layerGroupOnRoute = new L.LayerGroup();
 var layerGroupStreetPos = new L.LayerGroup();
 var allOnRouteLayer = {};
 var allStreetPosLayer = {};
+
+// Dedicated panes that keep the On-route and Junction layers above every
+// other layer, whatever order layers are added or toggled in. Leaflet's
+// own panes: overlay 400, marker 600, tooltip 650 (tooltips stay on top).
+function ensureTopPanes(map) {
+    if (!map.getPane('onRoutePane')) {
+        map.createPane('onRoutePane').style.zIndex = 640;
+    }
+    if (!map.getPane('junctionPane')) {
+        map.createPane('junctionPane').style.zIndex = 645;
+    }
+}
 // 8-point MBR layers (rectangle + its 8 points) that GMDA / BDR really work with
 var layerGroup_gmdaMbr = new L.LayerGroup();      // base map side
 var layerGroup_gmdaMbr_sm = new L.LayerGroup();   // sketch map side
@@ -97,6 +109,7 @@ function renderImageFile(file, location) {
             crs: L.CRS.Simple,
             pmIgnore: false
         });
+        ensureTopPanes(baseMap);
 
         baseMap.pm.setGlobalOptions({
               snappable: true,
@@ -1125,6 +1138,7 @@ drawnItems.eachLayer(function(blayer){
    addedClickSketch = false;
 
      $('#slider').prop('checked', true);
+     sketchOverviewActive = false;   // .prop() does not fire the #slider change handler
 
         if (sketchMap != null) {
             sketchMap.remove();
@@ -1136,6 +1150,7 @@ drawnItems.eachLayer(function(blayer){
             crs: L.CRS.Simple
         });
         sketchMap.getContainer().focus = ()=>{};
+        ensureTopPanes(sketchMap);
 
         var bounds = [[0, 0], [600, 850]];
         var SMLoaded = new L.imageOverlay(image.src,bounds);
@@ -1162,6 +1177,7 @@ drawnItems.eachLayer(function(blayer){
             L.geoJSON(junctionGeoJsonPerSketchmap[sketchMaptitle], {
                 pointToLayer: function(feature, latlng) {
                     return L.circleMarker(latlng, {
+                        pane: 'junctionPane',
                         radius: feature.properties.matched ? 7 : 5,
                         fillColor: feature.properties.matched ? '#00ff40' : '#059318',
                         color: '#ffffff',
@@ -1183,6 +1199,15 @@ drawnItems.eachLayer(function(blayer){
         if (typeof renderMbrLayers === 'function' && sketchMaptitle) {
             renderMbrLayers(sketchMaptitle);
         }
+        // Base map junctions of this sketch map only.
+        if (typeof renderBaseJunctions === 'function') renderBaseJunctions();
+
+        // Drop the previous sketch map's results from the base map. This sketch
+        // map's are added further down, if it has any; one without results (not
+        // analysed, failed, or no features yet) must not show another's.
+        layerGroupBasemapGen.clearLayers();
+        layerGroupOnRoute.clearLayers();
+        layerGroupStreetPos.clearLayers();
 
         console.log("THUMBNAIL CLICKED:",sketchMaptitle);
         labelButtonSketchMap.addTo(sketchMap);
@@ -1273,12 +1298,10 @@ drawnItems.eachLayer(function(blayer){
         restoreBaseAlignment(alignmentArraySingleMap);
         styleLayers();
 
+        // (The three layers were cleared above, before this sketch map's are added.)
         if (allGenBaseMap[sketchMaptitle] != null){
-            layerGroupBasemapGen.clearLayers();
             genbasemap = allGenBaseMap[sketchMaptitle].addTo(layerGroupBasemapGen);
             GenStyleLayers(genbasemap);
-            layerGroupOnRoute.clearLayers();
-            layerGroupStreetPos.clearLayers();
             if (allOnRouteLayer[sketchMaptitle] != null) {
                 allOnRouteLayer[sketchMaptitle].addTo(layerGroupOnRoute);
             }
@@ -1742,7 +1765,42 @@ function checkConnectivityMismatch(
 
 
 
+    // Feature types that can be aligned together, matching what
+    // predictGeneralization and the generalization service can handle:
+    // streets with streets, buildings with buildings, or sketch dots with
+    // base buildings (Collapse). Returns a message when the selection is
+    // not allowed, null when it is. Runs before anything is marked aligned.
+    function alignmentTypeProblem(sketchtype, basetype) {
+        var names = { Line: 'street', Polygon: 'building', CircleMarker: 'dot' };
+        var sk = Array.from(new Set(Object.values(sketchtype || {})));
+        var bs = Array.from(new Set(Object.values(basetype || {})));
+        if (sk.length === 0 || bs.length === 0) return null;   // left to the existing checks
+        var label = function (types) {
+            return types.map(function (t) { return names[t] || t; }).join(' + ');
+        };
+        if (sk.length === 1 && bs.length === 1) {
+            if (sk[0] === bs[0] && (sk[0] === 'Line' || sk[0] === 'Polygon')) return null;
+            if (sk[0] === 'CircleMarker' && bs[0] === 'Polygon') return null;
+        }
+        if (sk.indexOf('CircleMarker') !== -1) {
+            return 'Dots can only be aligned to base buildings, and not together with ' +
+                   'sketch streets or buildings.\n\n' +
+                   'Selected: sketch ' + label(sk) + ', base ' + label(bs) + '.';
+        }
+        return 'These features cannot be aligned: sketch ' + label(sk) +
+               ' with base ' + label(bs) + '.\n\n' +
+               'Align streets with streets, buildings with buildings, or dots with buildings.';
+    }
+
     $('#alignbutton').click(async function(){
+
+    // Feature types first: a blocked selection is left as it is and
+    // nothing is marked aligned.
+    var typeProblem = alignmentTypeProblem(sketchOtypearray, baseOtypearray);
+    if (typeProblem) {
+        alert('Cannot align.\n\n' + typeProblem);
+        return;
+    }
 
     // [debug] snapshot selection state right before conflict / connectivity checks
     console.log("[align click]",
@@ -2364,6 +2422,9 @@ function restoreBaseAlignment(alignmentArraySingleMap){
 drawnItems.eachLayer(function(blayer){
     blayer.feature.properties.aligned = false;
     blayer.feature.properties.selected = false;
+    // 'missing' belongs to the sketch map it was computed for; drop any
+    // left over from another sketch map. The analysis recomputes it.
+    delete blayer.feature.properties.missing;
     $.each(alignmentArraySingleMap, function(i, item) {
         if(alignmentArraySingleMap[i].BaseAlign != null && (alignmentArraySingleMap[i].BaseAlign[0]).includes(blayer.feature.properties.id)){
             blayer.feature.properties.aligned=true;
@@ -2430,6 +2491,77 @@ if (alignmentArraySingleMap[i].BaseAlign[0].some(function(item){ return alignBas
 
 }
 
+
+// ------------------------------------------------------------------
+// Sketch map panel toggle (#slider, a CSS-only checkbox).
+// Unticked = the multiple-sketch-maps overview: no sketch map is
+// selected, so the base map must not show any sketch map's missing
+// features or results. Ticked again without clicking a thumbnail =
+// back to the same sketch map, so its state is restored. Clicking a
+// thumbnail sets everything up itself and is not affected.
+// ------------------------------------------------------------------
+
+// True while the overview is shown; renderOPRA checks it so zooming the
+// base map does not redraw the last sketch map's OPRA angles.
+var sketchOverviewActive = false;
+
+// Base map with no sketch map selected: every feature solid, nothing
+// dashed or hidden as missing. Feature properties are left untouched.
+function showBaseMapNeutral() {
+    if (!drawnItems) return;
+    drawnItems.eachLayer(function (blayer) {
+        var p = blayer.feature.properties;
+        var red = (p.isRoute == "Yes" || p.isMultiBuilding);
+        blayer.setStyle({ opacity: 0.7, weight: 5,
+                          color: red ? "red" : "#e8913a", dashArray: null });
+        if (blayer.getTooltip() && blayer.getTooltip().getElement()) {
+            blayer.getTooltip().getElement().style.opacity = '1';
+        }
+    });
+    // Per-sketch-map results; the data stays in allGenBaseMap,
+    // allOnRouteLayer and allStreetPosLayer for when it is selected again.
+    layerGroupBasemapGen.clearLayers();
+    layerGroupOnRoute.clearLayers();
+    layerGroupStreetPos.clearLayers();
+    // OPRA angles, GMDA/BDR MBRs and any Linear Ordering projection being
+    // shown. Their data stays in opraLookup, mbrLayersPerSketchmap and
+    // intervalLookup.
+    if (typeof opraLayer !== 'undefined') opraLayer.clearLayers();
+    layerGroup_gmdaMbr.clearLayers();
+    layerGroup_bdrMbr.clearLayers();
+    layerGroup_junctions.clearLayers();   // kept per sketch map in junctionBaseGeoJsonPerSketchmap
+    if (typeof projectionLayer !== 'undefined') projectionLayer.clearLayers();
+}
+
+// Back to the sketch map that was selected before the overview.
+function restoreBaseMapForSketch() {
+    if (!drawnItems || !sketchMaptitle) return;
+    styleLayers();
+    layerGroupBasemapGen.clearLayers();
+    layerGroupOnRoute.clearLayers();
+    layerGroupStreetPos.clearLayers();
+    if (allGenBaseMap[sketchMaptitle] != null) {
+        GenStyleLayers(allGenBaseMap[sketchMaptitle].addTo(layerGroupBasemapGen));
+    }
+    if (allOnRouteLayer[sketchMaptitle] != null) {
+        allOnRouteLayer[sketchMaptitle].addTo(layerGroupOnRoute);
+    }
+    if (allStreetPosLayer[sketchMaptitle] != null) {
+        allStreetPosLayer[sketchMaptitle].addTo(layerGroupStreetPos);
+    }
+    if (typeof renderOPRA === 'function') renderOPRA();
+    if (typeof renderMbrLayers === 'function') renderMbrLayers(sketchMaptitle);
+    if (typeof renderBaseJunctions === 'function') renderBaseJunctions();
+}
+
+$(document).on('change', '#slider', function () {
+    sketchOverviewActive = !this.checked;
+    if (this.checked) {
+        restoreBaseMapForSketch();
+    } else {
+        showBaseMapNeutral();
+    }
+});
 
 function styleLayers(){
 
@@ -2583,7 +2715,10 @@ if (commonPair) {
         // Analysis-requirement validation (frontend only). Counts landmarks,
         // routes and junctions among the ALIGNED sketch features of every
         // sketchmap, then gates each analysis checkbox against its rule.
-        //   - Landmark = aligned feature with otype === "Polygon"
+        //   - Landmark = aligned feature with otype === "Polygon" or a dot
+        //                (otype === "CircleMarker"); the generalization
+        //                service turns dots into small polygons, so QA,
+        //                GMDA and BDR all use them as landmarks
         //   - Route    = aligned feature with isRoute === "Yes"
         //   - Junction = shared endpoint (rounded to 3 dp) of >= 3 aligned
         //                sketch lines
@@ -2680,7 +2815,7 @@ if (commonPair) {
                     var p = slayer.feature && slayer.feature.properties;
                     if (!p || !p.aligned) return;
                     alignedFeatures++;
-                    if (p.otype === "Polygon") landmarks++;
+                    if (p.otype === "Polygon" || p.otype === "CircleMarker") landmarks++;
                     if (p.isRoute === "Yes") routes++;
                     if (p.otype === "Line") {
                         streets++;
