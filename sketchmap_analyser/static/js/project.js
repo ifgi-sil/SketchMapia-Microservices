@@ -138,25 +138,72 @@ function renderGeoJsonFiles(file) {
 
 async function downloadProject() {
 download = true;
+  // Which map is being saved, for the message if the user closes the pop-up.
+  var savingMap = null;
+  var note = document.getElementById("modalNote");
   try {
 
-    console.log("Starting validation...");
+    // Sketch maps edited and then left (another thumbnail clicked) without
+    // saving cannot be checked here, only the open one can. Ask first.
+    var notOpenUnsaved = Object.keys(unsavedSketchMaps).filter(function (t) {
+      return t !== sketchMaptitle && allOriginalSketchMaps[t];
+    });
+    if (notOpenUnsaved.length) {
+      var goOn = confirm(
+        "These sketch maps have unsaved changes and will be downloaded without being checked:\n\n" +
+        notOpenUnsaved.join("\n") +
+        "\n\nTo check them, open each one and click Save Sketchmap.\n" +
+        "Click OK to download anyway, or Cancel to stop.");
+      if (!goOn) return;
+    }
 
-    // ✅ Wait for both validations
-    await saveBMHandler();
+    // Save (check) only maps with unsaved changes: the base map if it was
+    // never saved or opened for editing since, and the open sketch map if it
+    // was opened for editing since its last save. Saved maps are zipped as
+    // they are, so the validation pop-up does not come back on every download.
+    if (drawnItems && (baseMapUnsaved || !allOriginalSketchMaps[baseMaptitle])) {
+      savingMap = "base map";
+      if (note) {
+        note.textContent = "The base map has unsaved changes. It is checked and saved before downloading.";
+        note.style.display = "block";
+      }
+      await saveBMHandler();
+    }
+    if (sketchMaptitle && drawnSketchItems && unsavedSketchMaps[sketchMaptitle]) {
+      savingMap = "sketch map " + sketchMaptitle;
+      if (note) {
+        note.textContent = "The sketch map " + sketchMaptitle + " has unsaved changes. It is checked and saved before downloading.";
+        note.style.display = "block";
+      }
+      await saveSMHandler();
+    }
+    savingMap = null;
+    if (note) note.style.display = "none";
 
-    console.log("Validations done. Creating ZIP...");
+    console.log("Creating ZIP...");
 
     var zip = new JSZip();
 
     var alignment = JSON.stringify(AlignmentArray);
     zip.file("alignment.json", alignment);
 
-   allOriginalSketchMaps[sketchMaptitle] = drawnSketchItems;
+    // Save the open sketch map (with any unsaved edits), but only when one is
+    // open: before any sketch map is opened both are empty, and storing them
+    // used to add an empty "undefined" entry that broke every later download.
+    if (sketchMaptitle && drawnSketchItems) {
+      allOriginalSketchMaps[sketchMaptitle] = drawnSketchItems;
+    }
     for (var key in allOriginalSketchMaps) {
+      var mapLayer = allOriginalSketchMaps[key];
+      // Every real map is a Leaflet layer; drop anything else (e.g. that
+      // leftover "undefined" entry) so it cannot reach the analysis either.
+      if (!mapLayer || typeof mapLayer.toGeoJSON !== 'function') {
+        delete allOriginalSketchMaps[key];
+        continue;
+      }
       zip.file(
         key + ".geojson",
-        JSON.stringify(allOriginalSketchMaps[key].toGeoJSON())
+        JSON.stringify(mapLayer.toGeoJSON())
       );
     }
 
@@ -168,7 +215,13 @@ download = true;
 
   } catch (err) {
 
+    if (note) note.style.display = "none";
     console.error("Download failed:", err);
+    if (err === "User closed preview modal") {
+      alert("Download cancelled: the " + savingMap + " was not saved.\n" +
+            "Click Download Project again to see its issues again, or click Submit " +
+            "with nothing ticked to save it as drawn.");
+    }
 
   }
 }
@@ -1027,6 +1080,9 @@ function generalizedMapExtract(index,currentsketchMap,alignmentArraySingleMap,re
                 // to inspect against the base map.
                 var onRouteLayer = L.geoJSON(baseMapProc, {
                     pane: 'onRoutePane',   // kept above all other layers
+                    // Display only: the mouse passes through to the Generalized
+                    // Map features below, whose hover drives Linear Ordering.
+                    interactive: false,
                     filter: function (feature) {
                         var p = feature.properties || {};
                         return p.on_route === true && !p.missing;
@@ -1040,6 +1096,7 @@ function generalizedMapExtract(index,currentsketchMap,alignmentArraySingleMap,re
                     pointToLayer: function (feature, latlng) {
                         return L.circleMarker(latlng, {
                             pane: 'onRoutePane',
+                            interactive: false,
                             radius: 6, color: '#e6194b', fillColor: '#e6194b',
                             fillOpacity: 0.6
                         });
@@ -1050,6 +1107,7 @@ function generalizedMapExtract(index,currentsketchMap,alignmentArraySingleMap,re
                 // Street-position overlay: colour streets by end vs middle so
                 // the connectivity-based classification can be eyeballed.
                 var streetPosLayer = L.geoJSON(baseMapProc, {
+                    interactive: false,   // display only, like the On-route layer
                     filter: function (feature) {
                         return feature.geometry && feature.geometry.type === 'LineString'
                             && !(feature.properties || {}).missing;
@@ -1199,7 +1257,12 @@ async function analyzeCompleteness(index, currentsketchMap, processedSketch, pro
     });
 }
 
+// Linear Ordering lines shown on hover. Own pane (ensureTopPanes) keeps them
+// above every other layer; not interactive, so a line drawn over the hovered
+// feature does not count as the mouse leaving it (which would clear the line).
 const projectionLayer = L.geoJSON(null, {
+  pane: 'linearOrderingPane',
+  interactive: false,
   style: {
     color: "#0ced10",
     weight: 8
@@ -1207,6 +1270,8 @@ const projectionLayer = L.geoJSON(null, {
 });
 
 const projectionLayerSM = L.geoJSON(null, {
+  pane: 'linearOrderingPane',
+  interactive: false,
   style: {
     color: "#0ced10",
     weight: 8

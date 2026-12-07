@@ -38,6 +38,10 @@ function ensureTopPanes(map) {
     if (!map.getPane('junctionPane')) {
         map.createPane('junctionPane').style.zIndex = 645;
     }
+    // Linear Ordering hover lines, above On-route and Junctions.
+    if (!map.getPane('linearOrderingPane')) {
+        map.createPane('linearOrderingPane').style.zIndex = 648;
+    }
 }
 // 8-point MBR layers (rectangle + its 8 points) that GMDA / BDR really work with
 var layerGroup_gmdaMbr = new L.LayerGroup();      // base map side
@@ -55,6 +59,10 @@ var allGenBaseMap = {};
 var genbasemap;
 var BooleanMissingFeature;
 var BooleanEditSketchMode = false;
+// Maps opened for editing since their last successful save. Download Project
+// checks and saves these first (see downloadProject in project.js).
+var baseMapUnsaved = false;
+var unsavedSketchMaps = {};   // sketch map title -> true
 
 
 $(function() {
@@ -506,6 +514,7 @@ states: [{
 
 var drawBM = document.getElementById('drawBM');
 $('#drawBM').click(function(){
+baseMapUnsaved = true;
 
 baseMap.pm.addControls({
     position: 'topleft',
@@ -973,6 +982,7 @@ function callApplyValidate(selectedSnapGroups, selectedMergeGroups, type, routeA
 
 
 function aftersuccessfulvalidationmetric(response){
+baseMapUnsaved = false;
 if (drawnItems != null) {
                         layerGroupBasemap.removeLayer(drawnItems);
                      }
@@ -1043,6 +1053,7 @@ if (drawnSketchItems != null) {
                 }
 
                 BooleanEditSketchMode = false;
+                delete unsavedSketchMaps[sketchMaptitle];
                 alignmentArraySingleMap = response.updated_alignment;
                 saveSketchMap();
 }
@@ -1127,11 +1138,37 @@ drawnItems.eachLayer(function(blayer){
 }
 
 
-   $('.thumbnail').click(function(e){
+   var switchingSketchMap = false;   // a save before switching is still running
+   $('.thumbnail').click(async function(e){
 
+   if (switchingSketchMap) return;
 
-
-   if (BooleanEditSketchMode == true){
+   // Leaving a sketch map with unsaved edits: save it with the normal check
+   // first, while it is still on screen. If the pop-up is closed, stay on it.
+   if (BooleanEditSketchMode == true && sketchMaptitle && drawnSketchItems
+       && unsavedSketchMaps[sketchMaptitle]) {
+     switchingSketchMap = true;
+     try {
+       await saveSMHandler();
+     } catch (err) {
+       if (err === "User closed preview modal") {
+         alert("The sketch map " + sketchMaptitle + " was not saved, so it is still open.\n" +
+               "Click Save Sketchmap, or click Submit in the pop-up with nothing ticked " +
+               "to save it as drawn.");
+         return;
+       }
+       // The check itself failed (e.g. the validation service is down).
+       if (!confirm("The sketch map " + sketchMaptitle + " could not be checked:\n" +
+                    (typeof __describeError === 'function' ? __describeError(err) : err) +
+                    "\n\nClick OK to switch anyway (your edits are kept but not checked), " +
+                    "or Cancel to stay on it.")) {
+         return;
+       }
+       saveSketchMap();
+     } finally {
+       switchingSketchMap = false;
+     }
+   } else if (BooleanEditSketchMode == true){
    saveSketchMap();
    }
 
@@ -1337,6 +1374,7 @@ drawnItems.eachLayer(function(blayer){
     $('#drawSM').click(function(){
 
     BooleanEditSketchMode = true;
+    if (sketchMaptitle) unsavedSketchMaps[sketchMaptitle] = true;
 
     if (addedClickBase == false){
            addClickBase();
