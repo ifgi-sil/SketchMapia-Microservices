@@ -999,6 +999,11 @@ if (drawnItems != null) {
                     $( "#marked" ).prop( "checked", true );
                     $( "#marked" ).prop( "disabled", false );
                     baseMap.pm.disableDraw();
+                    // Hiding the toolbar does not switch its tools off: without
+                    // this, a click on a base feature while aligning erases it.
+                    baseMap.pm.disableGlobalRemovalMode();
+                    baseMap.pm.disableGlobalEditMode();
+                    baseMap.pm.disableGlobalDragMode();
                     baseMap.pm.removeControls();
                     drawnItems.setStyle({opacity:1});
 
@@ -2356,6 +2361,11 @@ function hoverfunction() {
    function saveSketchMap(){
     console.log("calledSave");
      if (sketchMap){
+        // Switch the editing tools off too, not just hide the toolbar
+        // (otherwise e.g. the eraser stays on while aligning).
+        sketchMap.pm.disableGlobalRemovalMode();
+        sketchMap.pm.disableGlobalEditMode();
+        sketchMap.pm.disableGlobalDragMode();
         sketchMap.pm.removeControls();
         sketchMap.off('pm:drawstart');
         sketchMap.off('pm:drawend');
