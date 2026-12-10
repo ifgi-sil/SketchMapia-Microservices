@@ -13,6 +13,7 @@ env/
 
 # Django
 db.sqlite3
+staticfiles/
 *.log
 
 # IDE / editor

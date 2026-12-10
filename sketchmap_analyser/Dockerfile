@@ -27,6 +27,8 @@ RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt
 ENV PYTHONDONTWRITEBYTECODE=1
 
 COPY . /app/
+
+RUN python manage.py collectstatic --noinput
 # # Define the command to run on container start
 # CMD ["python", "manage.py", "makemigrations"]
 
