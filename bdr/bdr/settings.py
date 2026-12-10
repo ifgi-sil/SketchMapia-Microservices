@@ -5,7 +5,8 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 SECRET_KEY = 'django-insecure-bdr-microservice-secret-key-change-in-production'
 
-DEBUG = True
+# Off unless DJANGO_DEBUG is set (docker-compose.yml sets it for local dev).
+DEBUG = os.environ.get('DJANGO_DEBUG', '').lower() in ('1', 'true', 'yes')
 
 ALLOWED_HOSTS = ['*']
 
