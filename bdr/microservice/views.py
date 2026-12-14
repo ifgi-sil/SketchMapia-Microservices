@@ -42,49 +42,65 @@ def compute_mbr_points(dict_geometry, r_buffer = 1):
     ]
 
 
-def junctions_detector(data, map_type):
+def junctions_detector(data, map_type, tol=1.0):
     """
-    Detects automatically the junctions on a base map or sketch map.
+    Detects the junctions on a base map or sketch map automaticallly.
     data: list of (line id, GeoJSON geometry dict) pairs.
 
-    Plain lists instead of a GeoDataFrame: reading one value with
-    data[['id']].iloc[i, 0] built a new DataFrame each time, inside this
-    pairwise loop, which made a map with ~150 streets take several seconds.
-    The logic below is unchanged.
+    A junction is any point where two or more lines meet (so a turn
+    between two streets counts too, e.g. in route or maze sketches):
+      - endpoints are compared after rounding to 3 decimals, so tiny
+        float differences do not hide a junction;
+      - an endpoint lying on another line (within `tol` pixels) counts
+        too (T-junction). Same rule as find_juncs_from_geojson in GMDA.
     """
-    junctions = {} # stores the coordinates and the intersecting roads ids for each junction
-    dict_mbr = {} # stores the MBR coordinates for each junction on the base map
-    j_id = 0 # self-generated id for junctions
-    for i in range(len(data)): # for each line
-        l1_id = data[i][0]
-        l1_coords = data[i][1]["coordinates"]
-        l1_ends = [l1_coords[0], l1_coords[-1]] # only the first and last points of the line
-        for j in range(i+1, len(data)): # for each other unexplored line
-            l2_id = data[j][0]
-            l2_coords = data[j][1]["coordinates"]
-            l2_ends = [l2_coords[0], l2_coords[-1]]
-            for end1 in l1_ends: # try to find a common end between l1 & l2
-                    for end2 in l2_ends:
-                        if end1 == end2:
-                            new_junc = True # in a first time, suppose that the junction is new
-                            for junc in junctions.keys():
-                                if end1 == junctions[junc][0]: # if this junction was already detected
-                                    if l1_id in junctions[junc][1] and not l2_id in junctions[junc][1]: # add the missing id to the line ids
-                                        junctions[junc][1].append(l2_id)
-                                    elif l2_id in junctions[junc][1] and not l1_id in junctions[junc][1]:
-                                        junctions[junc][1].append(l1_id)
-                                    new_junc = False # finally this junction is already known
-                                    continue
-                            if new_junc: # if finally this junction is really new
-                                if map_type == 'basemap':
-                                    junctions['JB'+str(j_id)] = [end1, [l1_id, l2_id]] # add [JBx]: [[coords], [id_lines]] in junctions
-                                else: # map_type == 'sketchmap'
-                                    junctions['JS'+str(j_id)] = [end1, [l1_id, l2_id]] # add [JSx]: [[coords], [id_lines]] in junctions
-                                j_id += 1
-    # MBRs calculation for the base map
-    for junc in junctions.keys():
-        point = {'type': 'Point', 'coordinates': [junctions[junc][0]]} # dict representing a geometry
-        dict_mbr[junc] = compute_mbr_points(point)
+    def point_on_segment(px, py, ax, ay, bx, by):
+        abx, aby = bx - ax, by - ay
+        ab_len_sq = abx * abx + aby * aby
+        if ab_len_sq == 0:
+            return False
+        t = ((px - ax) * abx + (py - ay) * aby) / ab_len_sq
+        if t < 0 or t > 1:
+            return False
+        dx, dy = px - (ax + t * abx), py - (ay + t * aby)
+        return dx * dx + dy * dy <= tol * tol
+
+    lines = [(str(l_id), geom["coordinates"]) for l_id, geom in data
+             if len(geom["coordinates"]) > 1]
+    coord_map = {}  # rounded (x, y) -> list of line ids meeting there
+
+    def add(pt, l_id):
+        key = (round(pt[0], 3), round(pt[1], 3))
+        coord_map.setdefault(key, [])
+        if l_id not in coord_map[key]:
+            coord_map[key].append(l_id)
+
+    for l_id, coords in lines:  # shared endpoints
+        for pt in (coords[0], coords[-1]):
+            add(pt, l_id)
+    for l_id, coords in lines:  # endpoint on another line (T-junction)
+        for pt in (coords[0], coords[-1]):
+            for other_id, other in lines:
+                if other_id == l_id:
+                    continue
+                for k in range(len(other) - 1):
+                    if point_on_segment(pt[0], pt[1], other[k][0], other[k][1],
+                                        other[k + 1][0], other[k + 1][1]):
+                        add(pt, l_id)
+                        add(pt, other_id)
+                        break
+
+    prefix = 'JB' if map_type == 'basemap' else 'JS'
+    junctions = {}  # [JBx/JSx]: [[x, y], [id_lines]]
+    dict_mbr = {}   # MBR points of each junction
+    j_id = 0
+    for (x, y), id_lines in coord_map.items():
+        if len(id_lines) >= 2:  # two or more lines meet -> junction
+            junc = prefix + str(j_id)
+            junctions[junc] = [[x, y], id_lines]
+            point = {'type': 'Point', 'coordinates': [[x, y]]}
+            dict_mbr[junc] = compute_mbr_points(point)
+            j_id += 1
     return junctions, dict_mbr
 
 def mbr_features(role, ref, group_id, pts):
@@ -224,16 +240,27 @@ def compute_JunctionsBDR(basemap_geojson, sketchmap_geojson):
     bsm_junctions, bsm_dict_mbr = junctions_detector(bsm_data, "basemap")
     skm_junctions, skm_dict_mbr = junctions_detector(skm_data, "sketchmap")
     
-    # Junctions alignment
-    for bsm_junc in bsm_junctions.keys():
-        bsm_id_lines = bsm_junctions[bsm_junc][1]
-        for skm_junc in skm_junctions.keys():
-            skm_id_lines = skm_junctions[skm_junc][1]
-            if set(skm_id_lines) <= set(bsm_id_lines): # if all the skm_id_lines included in bsm_id_lines
-                bsm_coords_mbr = bsm_dict_mbr[bsm_junc]
-                skm_coords_mbr = skm_dict_mbr[skm_junc]
-                X.extend(bsm_coords_mbr)
-                Y.extend(skm_coords_mbr)
+    # Junctions alignment (1:1 only)
+    # A sketch junction matches a base junction if all its lines are among
+    # the base junction's lines. With two-line junctions one sketch junction
+    # can fit several base junctions (or the reverse); such ambiguous
+    # matches are skipped so no junction enters the regression twice.
+    
+    candidates = {}  # sketch junction -> matching base junctions
+    for skm_junc, (_, skm_id_lines) in skm_junctions.items():
+        candidates[skm_junc] = [bsm_junc for bsm_junc, (_, bsm_id_lines) in bsm_junctions.items()
+                                if set(skm_id_lines) <= set(bsm_id_lines)]
+    base_use = {}  # base junction -> how many sketch junctions picked it
+    for bsm_list in candidates.values():
+        for bsm_junc in bsm_list:
+            base_use[bsm_junc] = base_use.get(bsm_junc, 0) + 1
+    for skm_junc, bsm_list in candidates.items():
+        if len(bsm_list) == 1 and base_use[bsm_list[0]] == 1:
+            X.extend(bsm_dict_mbr[bsm_list[0]])
+            Y.extend(skm_dict_mbr[skm_junc])
+
+    if len(X) < 2 * 8:  # need at least 2 matched junctions for the fit
+        return {'ERROR': 'Insufficient junction pairs'}
 
     # Estimation of the transformation parameters
     X, Y = np.array(X), np.array(Y)
