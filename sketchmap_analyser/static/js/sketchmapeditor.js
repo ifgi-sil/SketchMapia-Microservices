@@ -2822,24 +2822,30 @@ if (commonPair) {
                 return problems;
             }
 
+            // Sketch maps without annotations or alignments are skipped (the
+            // user is warned in runAnalysis); only stop if none is left.
+            var skip = __skippedSketchMaps(stats);
+            if (all.length - skip.notAnnotated.length - skip.noAlignment.length <= 0) {
+                problems.push('No sketch map can be analysed. Annotate at least one sketch map ' +
+                              'and align at least one of its features with the base map.');
+            }
+            return problems;
+        }
+
+        // Sketch maps the analysis skips: uploaded but with no annotated
+        // features, or annotated but with no feature aligned to the base map.
+        function __skippedSketchMaps(stats) {
+            var all = __uploadedSketchNames();
+            __annotatedSketchNames().forEach(function(n) {
+                if (all.indexOf(n) === -1) all.push(n);
+            });
             var notAnnotated = all.filter(function(n) {
                 return __layerCount(allOriginalSketchMaps[n]) === 0;
             });
-            if (notAnnotated.length > 0) {
-                problems.push('These sketch maps have no annotated features. ' +
-                              'Draw their features and save them first:\n  • ' +
-                              notAnnotated.join('\n  • '));
-            }
-
             var noAlignment = Object.keys(stats).filter(function(n) {
                 return notAnnotated.indexOf(n) === -1 && stats[n].alignedFeatures === 0;
             });
-            if (noAlignment.length > 0) {
-                problems.push('These sketch maps have no aligned features. ' +
-                              'Align at least one feature with the base map in each:\n  • ' +
-                              noAlignment.join('\n  • '));
-            }
-            return problems;
+            return { notAnnotated: notAnnotated, noAlignment: noAlignment };
         }
 
         function computeAnalysisStats() {
@@ -3098,13 +3104,35 @@ if (commonPair) {
         // Fresh stats at run time in case alignments changed while the modal was open.
         var stats = computeAnalysisStats();
 
-        // --- HARD BLOCK: no base map, nothing annotated, or a sketch map with
-        // zero aligned features. No "continue anyway" — tell the user what
+        // --- HARD BLOCK: no base map, an empty base map, or no sketch map
+        // that can be analysed. No "continue anyway" — tell the user what
         // to fix first.
         var problems = __preRunProblems(stats);
         if (problems.length > 0) {
             alert('Cannot run analysis.\n\n' + problems.join('\n\n'));
             return;
+        }
+
+        // --- WARNING: sketch maps without annotations or alignments are
+        // skipped; the others are analysed.
+        var skip = __skippedSketchMaps(stats);
+        var skipNames = skip.notAnnotated.concat(skip.noAlignment);
+        if (skipNames.length > 0) {
+            var skipText = [];
+            if (skip.notAnnotated.length > 0) {
+                skipText.push('These sketch maps have no annotated features:\n  • ' +
+                              skip.notAnnotated.join('\n  • '));
+            }
+            if (skip.noAlignment.length > 0) {
+                skipText.push('These sketch maps have no features aligned with the base map:\n  • ' +
+                              skip.noAlignment.join('\n  • '));
+            }
+            if (!window.confirm(skipText.join('\n\n') +
+                    '\n\nThey will be skipped. Continue with the other sketch maps?')) {
+                return;
+            }
+            // Leave them out of the requirement check below as well.
+            skipNames.forEach(function(n) { delete stats[n]; });
         }
 
         // --- SOFT BLOCK: any ticked optional analysis whose requirement fails.
@@ -3157,7 +3185,8 @@ if (commonPair) {
                 buildingsGMDA: buildingsGMDA,
                 junctionsGMDA: junctionsGMDA,
                 landmarksBDR:  landmarksBDR,
-                junctionsBDR:  junctionsBDR
+                junctionsBDR:  junctionsBDR,
+                skip:          skipNames
             });
         } catch (err) {
             console.error('Analysis stopped:', err);

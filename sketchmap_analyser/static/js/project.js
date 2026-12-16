@@ -668,7 +668,27 @@ if (extras.junctionsGMDA) {
     //Clear the Result table and add number of rows and columns in the table as per the number of uploaded sketch maps
     $("#OrderingofMaps tbody tr").remove();
     drawnItems = allOriginalSketchMaps[baseMaptitle] ;
-    numbOfSM = document.getElementById("SMholder").childElementCount;
+
+    //Empty the variable tempallOriginalSketchMaps
+    tempallOriginalSketchMaps = JSON.parse(JSON.stringify({}));
+
+
+   //Load all the sketchmaps into temporary variable, leaving out the ones
+   // the user agreed to skip (no annotated or no aligned features) and any
+   // stored without features.
+    var skipMaps = extras.skip || [];
+    for ( var i in Object.keys(allOriginalSketchMaps)){
+        var smName = Object.keys(allOriginalSketchMaps)[i];
+        var smLayer = allOriginalSketchMaps[smName];
+        if (smName == baseMaptitle || skipMaps.indexOf(smName) !== -1) continue;
+        if (!smLayer || typeof smLayer.getLayers !== 'function' || smLayer.getLayers().length === 0) continue;
+        tempallOriginalSketchMaps[smName] = smLayer;
+    }
+
+    // One result row per sketch map analysed. numbOfSM keeps its old meaning
+    // (thumbnail-strip children, i.e. sketch maps + 3) for the loops that
+    // use numbOfSM - 3, so they cover exactly the analysed sketch maps.
+    numbOfSM = Object.keys(tempallOriginalSketchMaps).length + 3;
     var resultTable = document.getElementById("resultRows");
     for (var i = 0; i<numbOfSM-3;i++){
         rows[i] = resultTable.insertRow(i);
@@ -677,17 +697,6 @@ if (extras.junctionsGMDA) {
             cells[i][j]=rows[i].insertCell(j);
         }
    }
-
-    //Empty the variable tempallOriginalSketchMaps
-    tempallOriginalSketchMaps = JSON.parse(JSON.stringify({}));
-
-
-   //Load all the sketchmaps into temporary variable
-    for ( var i in Object.keys(allOriginalSketchMaps)){
-        if (Object.keys(allOriginalSketchMaps)[i] != baseMaptitle){
-            tempallOriginalSketchMaps[Object.keys(allOriginalSketchMaps)[i]] = allOriginalSketchMaps[Object.keys(allOriginalSketchMaps)[i]]
-        }
-    }
 
 
     for (var i in Object.keys(tempallOriginalSketchMaps)){
