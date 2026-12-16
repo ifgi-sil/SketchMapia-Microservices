@@ -2884,7 +2884,7 @@ if (commonPair) {
                     }
                 });
                 var junctions = 0;
-                for (var k in endpointCounts) if (endpointCounts[k] >= 3) junctions++;
+                for (var k in endpointCounts) if (endpointCounts[k] >= 2) junctions++;
                 result[smName] = {
                     landmarks: landmarks,
                     streets: streets,
